@@ -22,7 +22,7 @@ name: mailyard
 
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     # Override with MAILYARD_PG_PORT if 5432 is already taken locally.
     ports:
       - "${MAILYARD_PG_PORT:-5432}:5432"
@@ -41,13 +41,8 @@ services:
       POSTGRES_USER: mailyard
       POSTGRES_PASSWORD: mailyard
       POSTGRES_DB: mailyard
-      # A subdirectory of the mount, not the mount itself. initdb needs an
-      # empty directory it owns, and a bind mount arrives owned by the host
-      # user and sometimes not empty - pointing PGDATA one level down lets
-      # the entrypoint create and chown it cleanly.
-      PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
-      - ./dev-data/pg:/var/lib/postgresql/data
+      - ./dev-data/pg:/var/lib/postgresql
       # Creates the separate database the store tests use. Runs only on
       # first init, which is the only time it is needed.
       - ./scripts/postgres-init.sql:/docker-entrypoint-initdb.d/10-test-db.sql:ro
@@ -72,7 +67,7 @@ services:
   # the replica is genuinely read-only, and LISTEN/NOTIFY genuinely
   # does not reach it.
   postgres-replica:
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     profiles: [ "replica" ]
     depends_on:
       postgres:
@@ -96,16 +91,17 @@ services:
       - -c
       - |
         set -e
-        if [ ! -s /var/lib/postgresql/data/PG_VERSION ]; then
-          rm -rf /var/lib/postgresql/data/*
+        if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+          rm -rf "$$PGDATA"
+          mkdir -p "$$PGDATA"
           # -R writes standby.signal and the primary_conninfo, -Xs
           # streams WAL during the copy so the backup is consistent
           # without needing archives.
-          until pg_basebackup -h postgres -U mailyard -D /var/lib/postgresql/data -Fp -Xs -R; do
+          until pg_basebackup -h postgres -U mailyard -D "$$PGDATA" -Fp -Xs -R; do
             echo "waiting for the primary to accept a base backup..."
             sleep 2
           done
-          chmod 0700 /var/lib/postgresql/data
+          chmod 0700 "$$PGDATA"
         fi
         exec postgres
     healthcheck:

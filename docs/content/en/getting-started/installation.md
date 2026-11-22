@@ -16,13 +16,13 @@ config. See [Scaling out](/docs/getting-started/scaling).
 ```yaml
 services:
     postgres:
-        image: postgres:17-alpine
+        image: postgres:19-alpine
         environment:
             POSTGRES_USER: mailyard
             POSTGRES_PASSWORD: change-me
             POSTGRES_DB: mailyard
         volumes:
-            - pgdata:/var/lib/postgresql/data
+            - pgdata:/var/lib/postgresql
         healthcheck:
             test: [ "CMD-SHELL", "pg_isready -U mailyard -d mailyard" ]
             interval: 5s
@@ -65,6 +65,16 @@ volumes:
 ```bash
 docker compose up -d
 ```
+
+{{< callout type="info" title="Coming from a PostgreSQL 17 or older container" >}}
+Changing the image tag does not upgrade a database. PostgreSQL does not read the data directory of another major
+version, so move the data with `pg_dumpall` and a restore, or with `pg_upgrade`, before switching.
+
+The mount point moved as well. Up to 17 the image kept its data in `/var/lib/postgresql/data`, from 18 on it expects
+the volume at `/var/lib/postgresql` and keeps each major version in a subdirectory of it. A 19 container started over
+a volume still mounted at the old path exits with an error naming it, and one started over a volume holding older data
+does the same - neither touches what is there.
+{{< /callout >}}
 
 {{< callout type="warning" title="`--init` is not the default, and without it the first boot fails" >}}
 A serving node checks that the schema matches the binary and **exits** if it does not — an empty database included. So
@@ -214,14 +224,15 @@ Two things to know before you do:
 ### Prerequisites
 
 - Go 1.27+
-- PostgreSQL 15+
+- PostgreSQL 15+, 19 recommended
 - Node.js 18+, to build the console
 - [go-task](https://taskfile.dev) 3+, which runs the build steps
   (`go install github.com/go-task/task/v3/cmd/task@latest`)
 
 PostgreSQL 15 is a hard floor, not a preference: the schema uses
 `UNIQUE NULLS NOT DISTINCT`, which 14 cannot parse, so migrations fail outright on an older server rather than
-degrading.
+degrading. PostgreSQL 19 is the version Mailyard is developed and tested against, and the one every example here
+runs.
 
 ### Steps
 

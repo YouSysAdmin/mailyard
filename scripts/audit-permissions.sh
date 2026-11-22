@@ -24,7 +24,7 @@ trap cleanup EXIT
 echo "audit: postgres on :$PG_PORT, server on :$APP_PORT"
 docker run -d --rm --name "$CONTAINER" \
   -e POSTGRES_PASSWORD=audit -e POSTGRES_DB=audit \
-  -p "$PG_PORT:5432" postgres:17-alpine >/dev/null
+  -p "$PG_PORT:5432" postgres:19-alpine >/dev/null
 for _ in $(seq 1 60); do
   docker exec "$CONTAINER" pg_isready -U postgres >/dev/null 2>&1 && break
   sleep 1
