@@ -23,6 +23,7 @@ import (
 
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
+	"github.com/ProtonMail/go-crypto/openpgp/elgamal"
 	"github.com/ProtonMail/go-crypto/openpgp/packet"
 	"github.com/ProtonMail/go-crypto/openpgp/s2k"
 	"github.com/smallstep/pkcs7"
@@ -317,6 +318,60 @@ func TestPGPImportRefusesAnRSAKeyAboveTheCeiling(t *testing.T) {
 
 	if _, err := ImportPGP(rsaPGPEntity(t, small, "billing@example.com"), "", "billing@example.com"); err != nil {
 		t.Fatalf("a 2048-bit rsa key was refused: %v", err)
+	}
+}
+
+// go-crypto validates an ElGamal or DSA group as it parses the key,
+// which at 65535 bits costs minutes. The size is read first.
+func TestPGPImportRefusesAHugeGroupBeforeParsingIt(t *testing.T) {
+	p := new(big.Int).Lsh(big.NewInt(1), 65534)
+	p.Add(p, big.NewInt(1))
+	priv := &elgamal.PrivateKey{
+		PublicKey: elgamal.PublicKey{G: big.NewInt(2), P: p, Y: big.NewInt(4)},
+		X:         big.NewInt(2),
+	}
+
+	var buf bytes.Buffer
+	w, err := armor.Encode(&buf, "PGP PRIVATE KEY BLOCK", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := packet.NewElGamalPrivateKey(time.Now(), priv).Serialize(w); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	_, err = ImportPGP(buf.String(), "", "billing@example.com")
+	if !errors.Is(err, certgen.ErrRSAKeyTooLarge) {
+		t.Fatalf("got %v, want the size refusal", err)
+	}
+
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("refusing took %v, the group was validated first", took)
+	}
+}
+
+func TestPGPImportBoundsTheKeyCount(t *testing.T) {
+	cfg := &packet.Config{Algorithm: packet.PubKeyAlgoEdDSA}
+	e, err := openpgp.NewEntity("Billing", "", "billing@example.com", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for range maxPGPKeyPackets {
+		if err := e.AddSigningSubkey(cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, err = ImportPGP(armorPGPPrivate(t, e), "", "billing@example.com")
+	if err == nil || !strings.Contains(err.Error(), "more than") {
+		t.Fatalf("a key with %d subkeys: got %v, want the count refusal", maxPGPKeyPackets, err)
 	}
 }
 

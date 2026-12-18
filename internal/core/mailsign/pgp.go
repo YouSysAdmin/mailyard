@@ -183,19 +183,27 @@ func checkPGPProtection(armored string) error {
 	}
 }
 
-// checkPGPKeySize refuses a key whose primary or any subkey has a
-// modulus above certgen.MaxRSABits. It runs before the key ring is
+// maxPGPKeyPackets bounds the primary plus subkeys one block may carry.
+// go-crypto validates each private key as it parses it, so even keys
+// of a permitted size cost a private operation apiece.
+const maxPGPKeyPackets = 16
+
+// checkPGPKeySize refuses a block with more than maxPGPKeyPackets keys,
+// or a key whose primary or any subkey has a modulus or group above
+// certgen.MaxRSABits. It runs before the key ring is
 // parsed, because go-crypto validates a private key as it reads it and
 // that already costs a private operation sized by the modulus. Each
 // secret key packet is read through its public portion alone, by
 // parsing it under the public key tag, which never reaches the secret
-// fields. Elliptic curve keys report no bit length and pass.
+// fields. DSA and ElGamal report the size of their group, elliptic
+// curve keys report none and pass.
 func checkPGPKeySize(armored string) error {
 	block, err := armor.Decode(strings.NewReader(armored))
 	if err != nil {
 		return fmt.Errorf("mailsign: not an armored openpgp key: %w", err)
 	}
 
+	keys := 0
 	r := packet.NewOpaqueReader(block.Body)
 	for {
 		op, err := r.Next()
@@ -209,6 +217,11 @@ func checkPGPKeySize(armored string) error {
 
 		if op.Tag != tagSecretKey && op.Tag != tagSecretSubkey {
 			continue
+		}
+
+		keys++
+		if keys > maxPGPKeyPackets {
+			return fmt.Errorf("mailsign: the key carries more than %d keys and subkeys", maxPGPKeyPackets)
 		}
 
 		public := &packet.OpaquePacket{Tag: tagPublicKey, Contents: op.Contents}
