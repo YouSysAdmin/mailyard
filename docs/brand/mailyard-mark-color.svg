@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="512" height="512">
+<title>Mailyard</title>
+<defs>
+<linearGradient id="mark" x1="4.2" y1="4.6" x2="27.8" y2="27.8" gradientUnits="userSpaceOnUse">
+<stop offset="0" stop-color="#0891b2"/>
+<stop offset="0.55" stop-color="#6366f1"/>
+<stop offset="1" stop-color="#8b5cf6"/>
+</linearGradient>
+</defs>
+<path fill="none" stroke="url(#mark)" stroke-width="2.1" stroke-linecap="round" d="M11.5 4.6H7.2a3 3 0 0 0-3 3v17.2a3 3 0 0 0 3 3h17.6a3 3 0 0 0 3-3V7.6a3 3 0 0 0-3-3h-4.3"/>
+<rect fill="none" stroke="url(#mark)" stroke-width="2.1" x="9" y="14.6" width="14" height="9.6" rx="1.6"/>
+<path fill="none" stroke="url(#mark)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M9.6 16.4 16 21.1l6.4-4.7"/>
+</svg>
