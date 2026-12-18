@@ -5,6 +5,7 @@ package dsn
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // crlf converts the readable test literals to wire format. Real
@@ -234,5 +235,25 @@ Reporting-MTA: dns; x.example
 `
 	if _, ok := Parse(crlf(empty)); ok {
 		t.Error("recipient-less report must not be actionable")
+	}
+}
+
+// A field folded over many lines is unfolded in one pass and capped,
+// since the report comes from whoever sent the bounce.
+func TestAFoldedFieldIsUnfoldedInLinearTime(t *testing.T) {
+	group := []byte("Diagnostic-Code: smtp; 550" + strings.Repeat("\n x", 300000) + "\nAction: failed\n")
+
+	start := time.Now()
+	h := readHeaderGroup(group)
+	if took := time.Since(start); took > 500*time.Millisecond {
+		t.Errorf("unfolding took %v", took)
+	}
+
+	if got := len(h.Get("Diagnostic-Code")); got > maxFieldLen+8 {
+		t.Errorf("the field kept %d bytes, want at most about %d", got, maxFieldLen)
+	}
+
+	if h.Get("Action") != "failed" {
+		t.Errorf("the field after the folded one was lost: %q", h.Get("Action"))
 	}
 }

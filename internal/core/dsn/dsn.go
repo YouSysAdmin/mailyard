@@ -239,7 +239,9 @@ func splitGroups(content []byte) [][]byte {
 
 // readHeaderGroup parses one group of Key: value lines leniently.
 func readHeaderGroup(group []byte) textproto.MIMEHeader {
-	h := textproto.MIMEHeader{}
+	// Each field is unfolded into a builder of its own, so a value
+	// folded over many lines costs one copy rather than one per line.
+	fields := map[string]*strings.Builder{}
 	var lastKey string
 	sc := bufio.NewScanner(bytes.NewReader(group))
 	sc.Buffer(make([]byte, 0, 64*1024), 64*1024)
@@ -251,7 +253,11 @@ func readHeaderGroup(group []byte) textproto.MIMEHeader {
 
 		// Folded continuation of the previous field.
 		if (strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")) && lastKey != "" {
-			h.Set(lastKey, h.Get(lastKey)+" "+strings.TrimSpace(line))
+			if b := fields[lastKey]; b.Len() < maxFieldLen {
+				b.WriteByte(' ')
+				b.WriteString(strings.TrimSpace(line))
+			}
+
 			continue
 		}
 
@@ -261,11 +267,22 @@ func readHeaderGroup(group []byte) textproto.MIMEHeader {
 		}
 
 		lastKey = textproto.CanonicalMIMEHeaderKey(strings.TrimSpace(key))
-		h.Set(lastKey, strings.TrimSpace(value))
+		b := &strings.Builder{}
+		b.WriteString(strings.TrimSpace(value))
+		fields[lastKey] = b
+	}
+
+	h := textproto.MIMEHeader{}
+	for k, b := range fields {
+		h.Set(k, b.String())
 	}
 
 	return h
 }
+
+// maxFieldLen stops unfolding a report field past this many bytes. A
+// status field is a few hundred bytes and the rest is a sender's.
+const maxFieldLen = 8 << 10
 
 // addressOf extracts the address from a typed DSN field like
 // "rfc822; user@example.com" (the type prefix is optional in the
