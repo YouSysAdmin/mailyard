@@ -294,6 +294,49 @@ func TestSMIMEImportRefusesWhatAClientWould(t *testing.T) {
 	}
 }
 
+func TestPGPImportRefusesAnRSAKeyAboveTheCeiling(t *testing.T) {
+	large, err := rsa.GenerateKey(rand.Reader, certgen.MaxRSABits+64)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	armored := rsaPGPEntity(t, large, "billing@example.com")
+	if _, err := ImportPGP(armored, "", "billing@example.com"); !errors.Is(err, certgen.ErrRSAKeyTooLarge) {
+		t.Fatalf("an rsa key of %d bits: got %v, want the size refusal", certgen.MaxRSABits+64, err)
+	}
+
+	// A key stored before the ceiling is refused when the signer is built.
+	if _, err := New(Material{Kind: KindPGP, Private: armored}); !errors.Is(err, certgen.ErrRSAKeyTooLarge) {
+		t.Fatalf("a stored oversized key built a signer: %v", err)
+	}
+
+	small, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ImportPGP(rsaPGPEntity(t, small, "billing@example.com"), "", "billing@example.com"); err != nil {
+		t.Fatalf("a 2048-bit rsa key was refused: %v", err)
+	}
+}
+
+// rsaPGPEntity armors an unprotected PGP key over the given RSA key.
+func rsaPGPEntity(t *testing.T, key *rsa.PrivateKey, email string) string {
+	t.Helper()
+	now := time.Now()
+	e := &openpgp.Entity{
+		PrimaryKey: packet.NewRSAPublicKey(now, &key.PublicKey),
+		PrivateKey: packet.NewRSAPrivateKey(now, key),
+		Identities: map[string]*openpgp.Identity{},
+	}
+
+	if err := e.AddUserId("Billing", "", email, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	return armorPGPPrivate(t, e)
+}
+
 func TestSMIMEImportRefusesAnRSAKeyAboveTheCeiling(t *testing.T) {
 	large, err := rsa.GenerateKey(rand.Reader, certgen.MaxRSABits+64)
 	if err != nil {

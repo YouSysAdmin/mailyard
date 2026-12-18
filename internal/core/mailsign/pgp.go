@@ -16,6 +16,7 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	"github.com/ProtonMail/go-crypto/openpgp/packet"
+	"github.com/yousysadmin/mailyard/internal/core/certgen"
 )
 
 const (
@@ -62,6 +63,10 @@ func GeneratePGP(name, email string) (Material, error) {
 // when it is protected, and keeps it only if one of its user ids is
 // the sender address - a key for somebody else would sign as them.
 func ImportPGP(armored, passphrase, email string) (Material, error) {
+	if err := checkPGPKeySize(armored); err != nil {
+		return Material{}, err
+	}
+
 	entity, err := readPGPPrivate(armored)
 	if err != nil {
 		return Material{}, err
@@ -117,9 +122,10 @@ const (
 // for more than an import may spend.
 var ErrKeyProtection = errors.New("mailsign: the key's passphrase protection is heavier than an import may run, export it with a lighter protection or without a passphrase")
 
-// Secret key packet tags, RFC 9580 section 5.5.1.3 and 5.5.1.4.
+// Key packet tags, RFC 9580 section 5.5.1.
 const (
 	tagSecretKey    = 5
+	tagPublicKey    = 6
 	tagSecretSubkey = 7
 )
 
@@ -173,6 +179,51 @@ func checkPGPProtection(armored string) error {
 		work += cost
 		if packets > maxPGPProtectedPackets || work > maxPGPDerivationWork {
 			return ErrKeyProtection
+		}
+	}
+}
+
+// checkPGPKeySize refuses a key whose primary or any subkey has a
+// modulus above certgen.MaxRSABits. It runs before the key ring is
+// parsed, because go-crypto validates a private key as it reads it and
+// that already costs a private operation sized by the modulus. Each
+// secret key packet is read through its public portion alone, by
+// parsing it under the public key tag, which never reaches the secret
+// fields. Elliptic curve keys report no bit length and pass.
+func checkPGPKeySize(armored string) error {
+	block, err := armor.Decode(strings.NewReader(armored))
+	if err != nil {
+		return fmt.Errorf("mailsign: not an armored openpgp key: %w", err)
+	}
+
+	r := packet.NewOpaqueReader(block.Body)
+	for {
+		op, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+
+		if err != nil {
+			return fmt.Errorf("mailsign: read key packet: %w", err)
+		}
+
+		if op.Tag != tagSecretKey && op.Tag != tagSecretSubkey {
+			continue
+		}
+
+		public := &packet.OpaquePacket{Tag: tagPublicKey, Contents: op.Contents}
+		parsed, err := public.Parse()
+		if err != nil {
+			return fmt.Errorf("mailsign: parse key packet: %w", err)
+		}
+
+		pk, ok := parsed.(*packet.PublicKey)
+		if !ok {
+			return errors.New("mailsign: key packet did not parse as a public key")
+		}
+
+		if bits, err := pk.BitLength(); err == nil && int(bits) > certgen.MaxRSABits {
+			return fmt.Errorf("mailsign: %w", certgen.ErrRSAKeyTooLarge)
 		}
 	}
 }
@@ -341,6 +392,10 @@ type pgpSigner struct {
 }
 
 func newPGPSigner(armored string) (Signer, error) {
+	if err := checkPGPKeySize(armored); err != nil {
+		return nil, err
+	}
+
 	entity, err := readPGPPrivate(armored)
 	if err != nil {
 		return nil, err
