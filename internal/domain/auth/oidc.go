@@ -416,9 +416,10 @@ func (h *Handler) findOrCreateOAuthUser(c fiber.Ctx, prov *opmodel.Provider, cla
 			// victim@corp.com first, wait for the victim to arrive
 			// through SSO, and that password opens their account. The
 			// IdP proved the person owns the MAILBOX, not that they
-			// created this ROW. Refused, and the person verifies
-			// through the mail they were sent - or an admin removes
-			// the squatter.
+			// created this ROW. Refused, and the person resets the
+			// password, which confirms the address and drops the
+			// squatter's password in one step - or an admin removes
+			// the row.
 			if !existing.EmailVerified {
 				return nil, fmt.Errorf("an unverified account already exists for the address, provider %s", prov.Slug)
 			}

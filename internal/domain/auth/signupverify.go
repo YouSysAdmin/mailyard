@@ -65,10 +65,9 @@ func (h *Handler) sendVerificationMail(ctx context.Context, u *usermodel.User, c
 }
 
 // VerifyEmailConfirm redeems a verification token and marks the
-// account verified. It does not sign the account in: the link proves
-// the mailbox, and the password on the row was typed by whoever
-// registered the address, so the password is proved at sign-in - the
-// same split the OIDC path makes.
+// account verified. The link proves the mailbox and the account's
+// password proves the person who registered, so it takes both. It does
+// not sign the account in.
 func (h *Handler) VerifyEmailConfirm(c fiber.Ctx) error {
 	if !h.Runtime.Config.Auth.Local.Enabled {
 		return response.BadRequest(c, "local login is disabled")
@@ -101,6 +100,15 @@ func (h *Handler) VerifyEmailConfirm(c fiber.Ctx) error {
 
 	if u == nil || u.Disabled {
 		return response.BadRequest(c, "this verification link is invalid or has expired, request a new one from the sign-in page")
+	}
+
+	// The link proves the mailbox, the password proves the person who
+	// registered. A mailbox owner who did not register the row has no
+	// password to give and confirms the address through a reset, which
+	// replaces the password in the same step. Checked before the token
+	// is burnt, so a wrong password leaves the link usable.
+	if refusal, refused := h.refuseReauth(c, u, in.Password, amodel.TypeLoginFailed, "email verification"); refused {
+		return refusal
 	}
 
 	// Burn the token before changing anything - the conditional UPDATE

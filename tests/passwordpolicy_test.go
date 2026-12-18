@@ -17,6 +17,7 @@ var passwordCheckers = map[string]bool{
 	"loginInput":         true,
 	"passkeyReauthInput": true,
 	"totpSetupInput":     true,
+	"verifyConfirmInput": true,
 }
 
 // Every route that SETS an account password carries the same minimum

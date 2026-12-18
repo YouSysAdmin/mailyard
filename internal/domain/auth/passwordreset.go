@@ -200,6 +200,16 @@ func (h *Handler) PasswordResetConfirm(c fiber.Ctx) error {
 
 	u.PasswordHash = hash
 
+	// A reset proves the mailbox and replaces the password together,
+	// which is all a verification link proves and more.
+	if !u.EmailVerified {
+		if err := h.Runtime.Store.User.MarkEmailVerified(c.Context(), u.ID); err != nil {
+			return response.Internal(c, err)
+		}
+
+		u.EmailVerified = true
+	}
+
 	// A password change that leaves old sessions alive is not a
 	// password change - whoever prompted the reset may be holding a
 	// live cookie.

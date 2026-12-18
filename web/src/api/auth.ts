@@ -53,7 +53,8 @@ export const authApi = {
     ),
   // Redeeming the emailed link confirms the address and nothing more:
   // the reader still signs in with the password.
-  verifyEmail: (token: string) => appApi.post<{ message: string }>('/auth/verify-email', { token }),
+  verifyEmail: (token: string, password: string) =>
+    appApi.post<{ message: string }>('/auth/verify-email', { token, password }),
   verifyEmailResend: (email: string) =>
     appApi.post<{ message: string }>('/auth/verify-email/resend', { email }),
   totpSetup: (password: string) =>

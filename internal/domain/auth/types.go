@@ -79,6 +79,11 @@ type changePasswordInput struct {
 
 type verifyConfirmInput struct {
 	Token string `json:"token" validate:"required,min=32,max=128" normalize:"trim"`
+
+	// Password is the account's own. The row's password was typed by
+	// whoever registered the address, so only somebody holding it may
+	// turn it into a live credential.
+	Password string `json:"password" validate:"required,min=1,max=256" normalize:"trim"`
 }
 
 type verifyResendInput struct {
