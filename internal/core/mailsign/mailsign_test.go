@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -291,6 +292,67 @@ func TestSMIMEImportRefusesWhatAClientWould(t *testing.T) {
 			t.Errorf("%s: about the key %v, want %v", c.name, ok, c.aboutKey)
 		}
 	}
+}
+
+func TestSMIMEImportRefusesAnRSAKeyAboveTheCeiling(t *testing.T) {
+	large, err := rsa.GenerateKey(rand.Reader, certgen.MaxRSABits+64)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	certPEM, keyPEM := selfSignedMailRSA(t, large, "billing@example.com")
+	_, err = ImportSMIME(certPEM, keyPEM, "billing@example.com")
+	if _, ok := errors.AsType[*KeyError](err); !ok || !errors.Is(err, certgen.ErrRSAKeyTooLarge) {
+		t.Fatalf("an rsa key of %d bits: got %v, want a refusal on the key", certgen.MaxRSABits+64, err)
+	}
+
+	// A key stored before the ceiling is refused when the signer is built.
+	der, err := x509.MarshalPKCS8PrivateKey(large)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stored := Material{Kind: KindSMIME, Private: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})), Public: certPEM}
+	if _, err := New(stored); !errors.Is(err, certgen.ErrRSAKeyTooLarge) {
+		t.Fatalf("a stored oversized key built a signer: %v", err)
+	}
+
+	small, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	certPEM, keyPEM = selfSignedMailRSA(t, small, "billing@example.com")
+	if _, err := ImportSMIME(certPEM, keyPEM, "billing@example.com"); err != nil {
+		t.Fatalf("a 2048-bit rsa key was refused: %v", err)
+	}
+}
+
+// selfSignedMailRSA is a mail certificate over the given RSA key.
+func selfSignedMailRSA(t *testing.T, key *rsa.PrivateKey, email string) (certPEM, keyPEM string) {
+	t.Helper()
+	tmpl := &x509.Certificate{
+		SerialNumber:   big.NewInt(time.Now().UnixNano()),
+		Subject:        pkix.Name{CommonName: "Billing"},
+		EmailAddresses: []string{email},
+		NotBefore:      time.Now().Add(-time.Hour),
+		NotAfter:       time.Now().Add(24 * time.Hour),
+		KeyUsage:       x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:    []x509.ExtKeyUsage{x509.ExtKeyUsageEmailProtection},
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}))
 }
 
 // mintMailCertificate issues a leaf for the address under a fresh

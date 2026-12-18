@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/smallstep/pkcs7"
+	"github.com/yousysadmin/mailyard/internal/core/certgen"
 	"github.com/yousysadmin/mailyard/internal/third_party/pkcs12"
 )
 
@@ -81,6 +82,16 @@ type KeyError struct{ Err error }
 func (e *KeyError) Error() string { return e.Err.Error() }
 
 func (e *KeyError) Unwrap() error { return e.Err }
+
+// checkKeySize bounds the cost of every signature the key will make,
+// on import and again on a key stored before the bound existed.
+func checkKeySize(key crypto.Signer) error {
+	if err := certgen.CheckRSASize(key.Public()); err != nil {
+		return &KeyError{fmt.Errorf("mailsign: %w", err)}
+	}
+
+	return nil
+}
 
 func parseChain(certPEM string) ([]*x509.Certificate, error) {
 	var chain []*x509.Certificate
@@ -163,6 +174,10 @@ func smimeMaterial(chain []*x509.Certificate, key crypto.Signer, email string) (
 	case *rsa.PrivateKey, *ecdsa.PrivateKey:
 	default:
 		return Material{}, errors.New("mailsign: S/MIME needs an RSA or ECDSA key, mail clients do not verify other kinds")
+	}
+
+	if err := checkKeySize(key); err != nil {
+		return Material{}, err
 	}
 
 	der, err := x509.MarshalPKCS8PrivateKey(key)
@@ -258,6 +273,10 @@ func newSMIMESigner(keyPEM, certPEM string) (Signer, error) {
 
 	key, err := parseKey(keyPEM)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := checkKeySize(key); err != nil {
 		return nil, err
 	}
 
