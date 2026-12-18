@@ -87,4 +87,26 @@ func TestASystemRowIsNotTheProjects(t *testing.T) {
 	if got, _ := s.GetAny(ctx, tenant.ID); got.HTMLBody == "" || got.TextBody == "" {
 		t.Fatal("Finalize cleared a tenant row's body")
 	}
+
+	// Erasure is the project's, so it leaves the system row alone.
+	future := time.Now().UTC().Add(time.Hour)
+	if keys, err := s.StorageKeysForProjectOlderThan(ctx, projID, future); err != nil || len(keys) != 0 {
+		t.Fatalf("StorageKeysForProjectOlderThan = %v, %v", keys, err)
+	}
+
+	if keys, err := s.StorageKeysForAddress(ctx, projID, "c@d.test"); err != nil || len(keys) != 0 {
+		t.Fatalf("StorageKeysForAddress = %v, %v", keys, err)
+	}
+
+	if n, err := s.PurgeForAddress(ctx, projID, "c@d.test"); err != nil || n != 1 {
+		t.Fatalf("PurgeForAddress = %d, %v, want the tenant row alone", n, err)
+	}
+
+	if n, err := s.PurgeProjectOlderThan(ctx, projID, future); err != nil || n != 0 {
+		t.Fatalf("PurgeProjectOlderThan = %d, %v, want nothing left of the project's", n, err)
+	}
+
+	if got, err := s.GetAny(ctx, sys.ID); err != nil || got == nil {
+		t.Fatalf("the system row was erased: %v, %v", got, err)
+	}
 }

@@ -1138,7 +1138,7 @@ func (s *Store) StorageKeysForProject(ctx context.Context, projID string) ([]str
 func (s *Store) StorageKeysForProjectOlderThan(ctx context.Context, projID string, before time.Time) ([]string, error) {
 	rows, err := s.Query(ctx, `
         SELECT attachments_json FROM emails
-        WHERE project_id = ? AND created_at < ? AND status NOT IN (?, ?, ?)
+        WHERE project_id = ? AND created_at < ? AND status NOT IN (?, ?, ?) AND NOT system
           AND attachments_json <> '[]' AND attachments_json <> ''`,
 		projID, before, emailmodel.StatusQueued, emailmodel.StatusScheduled, emailmodel.StatusProcessing)
 	if err != nil {
@@ -1154,7 +1154,7 @@ func (s *Store) StorageKeysForProjectOlderThan(ctx context.Context, projID strin
 func (s *Store) StorageKeysForAddress(ctx context.Context, projID, email string) ([]string, error) {
 	rows, err := s.Query(ctx, `
         SELECT attachments_json FROM emails
-        WHERE project_id = ? AND status NOT IN (?, ?, ?)
+        WHERE project_id = ? AND status NOT IN (?, ?, ?) AND NOT system
           AND `+addressMatchClause+`
           AND attachments_json <> '[]' AND attachments_json <> ''`,
 		addressNeedles(projID, email)...)
@@ -1215,11 +1215,12 @@ func (s *Store) ClearAttachmentsOlderThan(ctx context.Context, before time.Time)
 
 // PurgeProjectOlderThan erases delivery records for one project,
 // for the erasure surface. Same in-flight exemption as the retention
-// sweep: a queued or processing row is work the queue still owns.
+// sweep: a queued or processing row is work the queue still owns. A
+// system row is not the project's, so only retention removes it.
 func (s *Store) PurgeProjectOlderThan(ctx context.Context, projID string, before time.Time) (int64, error) {
 	res, err := s.Exec(ctx, `
         DELETE FROM emails
-        WHERE project_id = ? AND created_at < ? AND status NOT IN (?, ?, ?)`,
+        WHERE project_id = ? AND created_at < ? AND status NOT IN (?, ?, ?) AND NOT system`,
 		projID, before, emailmodel.StatusQueued, emailmodel.StatusScheduled, emailmodel.StatusProcessing)
 	if err != nil {
 		return 0, err
@@ -1250,7 +1251,7 @@ func addressNeedles(projID, email string) []any {
 func (s *Store) PurgeForAddress(ctx context.Context, projID, email string) (int64, error) {
 	res, err := s.Exec(ctx, `
         DELETE FROM emails
-        WHERE project_id = ? AND status NOT IN (?, ?, ?)
+        WHERE project_id = ? AND status NOT IN (?, ?, ?) AND NOT system
           AND `+addressMatchClause, addressNeedles(projID, email)...)
 	if err != nil {
 		return 0, err
