@@ -457,12 +457,15 @@ func (p *Processor) takeOutOfRotation(ctx context.Context, srv *ssmodel.Server, 
 
 	p.Log.Warn("email: smtp server taken out of rotation",
 		"server", srv.Name, "project_id", srv.ProjectID, "err", cause)
+	// The server's name and its reply belong to the SMTP page, which
+	// needs smtp:read, and a notification needs only notifications:read.
+	// The link leads there.
 	p.Notify().Raise(ctx, &nmodel.Notification{
 		ProjectID: srv.ProjectID,
 		Type:      nmodel.TypeSMTPInvalid,
 		Severity:  nmodel.SeverityError,
-		Title:     fmt.Sprintf("SMTP server %q was taken out of rotation", srv.Name),
-		Body:      reason + ". Test the connection to put it back.",
+		Title:     "An SMTP server was taken out of rotation",
+		Body:      "It refused its own login or certificate. Open it to see the reply, and test the connection to put it back.",
 		Link:      "/smtp-servers/" + srv.ID,
 		DedupeKey: "smtp_invalid:" + srv.ID + ":" + strconv.FormatInt(time.Now().Unix(), 10),
 	})

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/textproto"
+	"strings"
 	"testing"
 	"time"
 
@@ -230,6 +231,11 @@ func TestARefusedLoginTakesTheServerOutOfRotation(t *testing.T) {
 
 	if notes.filed[0].ProjectID != "proj-a" {
 		t.Errorf("filed for %q, want proj-a", notes.filed[0].ProjectID)
+	}
+
+	// The reply and the name are the SMTP page's, read under smtp:read.
+	if n := notes.filed[0]; strings.Contains(n.Title+n.Body, "bad credentials") || strings.Contains(n.Title+n.Body, "first") {
+		t.Errorf("the notification carries the server's reply or name: %q %q", n.Title, n.Body)
 	}
 }
 

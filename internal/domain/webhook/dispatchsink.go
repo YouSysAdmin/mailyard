@@ -64,14 +64,16 @@ func (s *DispatchSink) Disable(ctx context.Context, h *whmodel.Webhook, reason s
 		Detail:    h.URL + " - " + reason,
 	})
 
-	// Console only: the audit event above is what mails the owners.
+	// Console only: the audit event above is what mails the owners. The
+	// URL and the error belong to the webhooks page, which needs
+	// webhooks:read, and a notification needs only notifications:read.
 	if s.Notify != nil {
 		s.Notify().RaiseInConsole(ctx, &nmodel.Notification{
 			ProjectID: h.ProjectID,
 			Type:      nmodel.TypeWebhookDisabled,
 			Severity:  nmodel.SeverityWarning,
 			Title:     "Webhook disabled after repeated failures",
-			Body:      h.URL + " - " + reason,
+			Body:      "Open Webhooks to see which one and the last error, and enable it again once the endpoint answers.",
 			Link:      "/webhooks",
 			DedupeKey: "webhook_disabled:" + h.ID + ":" + strconv.FormatInt(time.Now().Unix(), 10),
 		})
