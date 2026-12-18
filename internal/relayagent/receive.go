@@ -154,6 +154,23 @@ func (a *acceptList) replace(names []string, etag string) {
 	a.mu.Unlock()
 }
 
+// suspend forgets the list in memory and on disk, so RCPT defers with
+// a 451 until an enabled heartbeat hands a list over again, and a
+// restart does not bring the old one back. It reports whether there
+// was anything to forget.
+func (a *acceptList) suspend(s *Spool) (bool, error) {
+	a.mu.Lock()
+	had := a.known || a.etag != ""
+	a.names, a.etag, a.known = nil, "", false
+	a.mu.Unlock()
+
+	if !had {
+		return false, nil
+	}
+
+	return true, s.SetMeta(metaAcceptETag, "")
+}
+
 // load restores what the last run held. A node restarting during an
 // outage of the control plane keeps answering RCPT correctly instead
 // of temporarily refusing everything.

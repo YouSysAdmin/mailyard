@@ -3,6 +3,7 @@
 package relayagent
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net"
@@ -543,5 +544,46 @@ func TestTheProtocolTraceSplitsAndCapsLines(t *testing.T) {
 
 	if strings.Contains(got, strings.Repeat("x", 600)) {
 		t.Errorf("a long line was not capped")
+	}
+}
+
+// A node the platform disables, deletes or re-keys is handed no list,
+// so the one it holds has to go, in memory and on disk. Otherwise it
+// keeps answering 250 for mail the platform will refuse to take.
+func TestARevokedNodeDropsItsAcceptList(t *testing.T) {
+	for name, reply := range map[string]func(http.ResponseWriter){
+		"disabled": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"disabled","stale_after_seconds":300}`))
+		},
+		"token refused": func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"node id or token is not valid"}`))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { reply(w) }))
+			t.Cleanup(srv.Close)
+
+			a := testAgent(t, &Control{BaseURL: srv.URL})
+			a.accept.replace([]string{"in.example.com"}, "etag-1")
+			if err := a.accept.store(a.spool, []string{"in.example.com"}, "etag-1"); err != nil {
+				t.Fatalf("store: %v", err)
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+			a.heartbeatLoop(ctx)
+
+			if a.accept.ready() || a.accept.covers("x@in.example.com") {
+				t.Fatal("a revoked node still holds its recipient domain list")
+			}
+
+			restored := &acceptList{}
+			restored.load(a.spool)
+			if restored.ready() {
+				t.Fatal("a restart would bring the revoked list back")
+			}
+		})
 	}
 }

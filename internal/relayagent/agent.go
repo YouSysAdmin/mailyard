@@ -514,13 +514,22 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 				a.log.Info("relay node: status", "status", res.Status)
 				lastStatus = res.Status
 			}
-			a.refreshAccept(res)
+
+			// A node the platform no longer enables is handed no list,
+			// so the one it holds has to be dropped here or it goes on
+			// answering 250 for mail nobody will take.
+			if res.Status != "enabled" {
+				a.suspendAccept()
+			} else {
+				a.refreshAccept(res)
+			}
 		default:
 			if ce, ok := errors.AsType[*ControlError](err); ok && ce.Fatal() {
 				// The control plane has forgotten us, or the token is
 				// wrong. Retrying cannot fix either, and a node that
 				// keeps trying buries the reason in a log.
 				a.confirmed.Store(false)
+				a.suspendAccept()
 				a.log.Error("relay node: the control plane no longer accepts this node - it will deliver what it has and take nothing new",
 					"err", err)
 
@@ -575,6 +584,18 @@ func (a *Agent) refreshAccept(res *Heartbeat) {
 	}
 
 	a.log.Info("relay node: recipient domain list updated", "domains", len(res.AcceptDomains))
+}
+
+// suspendAccept drops the recipient domain list, see acceptList.suspend.
+func (a *Agent) suspendAccept() {
+	had, err := a.accept.suspend(a.spool)
+	if err != nil {
+		a.log.Warn("relay node: could not clear the cached recipient domain list", "err", err)
+	}
+
+	if had {
+		a.log.Warn("relay node: not enabled, recipient domain list dropped until the platform enables this node")
+	}
 }
 
 func (a *Agent) sweepLoop(ctx context.Context) {
