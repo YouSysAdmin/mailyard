@@ -456,7 +456,9 @@ func (s *Service) ValidateShape(req *SendRequest) error {
 		return reqErrf("from address contains a line break")
 	}
 
-	if _, err := mail.ParseAddress(req.From); err != nil {
+	// The address also has to be one SMTP path as it decodes, or a
+	// quoted local part carries ESMTP parameters into MAIL FROM.
+	if a, err := mail.ParseAddress(req.From); err != nil || !smtpclient.PathSafe(a.Address) {
 		return reqErrf("from address %q is invalid", req.From)
 	}
 
@@ -487,7 +489,7 @@ func (s *Service) ValidateShape(req *SendRequest) error {
 			return reqErrf("recipient address contains a line break")
 		}
 
-		if _, err := mail.ParseAddress(rcpt); err != nil {
+		if a, err := mail.ParseAddress(rcpt); err != nil || !smtpclient.PathSafe(a.Address) {
 			return reqErrf("recipient address %q is invalid", rcpt)
 		}
 	}

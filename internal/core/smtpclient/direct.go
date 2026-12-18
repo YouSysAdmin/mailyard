@@ -210,12 +210,22 @@ func sendDirectTo(ctx context.Context, cfg DirectConfig, host string, msg *Raw) 
 	defer func() { _ = client.Close() }()
 	res.TLS = state
 
-	if err := client.Mail(EnvelopeAddress(msg.EnvelopeFrom)); err != nil {
+	from, err := envelopePath("MAIL FROM", msg.EnvelopeFrom)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := client.Mail(from); err != nil {
 		return nil, wrapSendError("MAIL FROM", msg.EnvelopeFrom, fmt.Errorf("smtp mail from failed: %w", err))
 	}
 
 	for _, addr := range msg.To {
-		rcpt := EnvelopeAddress(addr)
+		rcpt, err := envelopePath("RCPT TO", addr)
+		if err != nil {
+			res.Rejected[addr] = err
+			continue
+		}
+
 		if err := client.Rcpt(rcpt); err != nil {
 			// Per recipient, not fatal. The rest of the batch may
 			// still be deliverable on this same connection.

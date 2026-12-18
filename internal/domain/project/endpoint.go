@@ -18,6 +18,7 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/env"
 	"github.com/yousysadmin/mailyard/internal/core/quota"
 	"github.com/yousysadmin/mailyard/internal/core/response"
+	"github.com/yousysadmin/mailyard/internal/core/smtpclient"
 	"github.com/yousysadmin/mailyard/internal/core/systemmail"
 	"github.com/yousysadmin/mailyard/internal/core/validation"
 	"github.com/yousysadmin/mailyard/internal/domain"
@@ -355,6 +356,12 @@ func (h *Handler) Update(c fiber.Ctx) error {
 		// against the connecting IP, so an address on somebody else's
 		// domain both fails and puts the failure on them.
 		if addr != "" {
+			// It is written into MAIL FROM as it is, so a quoted local
+			// part holding a space or a bracket would add parameters.
+			if !smtpclient.PathSafe(addr) {
+				return response.BadRequest(c, "bounce address must be a plain address")
+			}
+
 			if ok, err := h.ownsVerifiedDomain(c, w.ID, addr); err != nil {
 				return response.Internal(c, err)
 			} else if !ok {

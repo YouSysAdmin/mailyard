@@ -33,6 +33,8 @@ func TestValidateShapeRefusesAForgedHeaderWithoutAStore(t *testing.T) {
 		"reply-to as a header":    func(r *SendRequest) { r.Headers = map[string]string{"Reply-To": "e@evil.test"} },
 		"our email id header":     func(r *SendRequest) { r.Headers = map[string]string{"X-Mailyard-Email-Id": "x"} },
 		"recipient ceiling":       func(r *SendRequest) { r.To = []string{"a@x.test", "b@x.test", "c@x.test"} },
+		"recipient not one path":  func(r *SendRequest) { r.To = []string{`"v@evil.test> NOTIFY=SUCCESS X"@b.test`} },
+		"from not one path":       func(r *SendRequest) { r.From = `"a> envid=q"@example.com` },
 	} {
 		r := good()
 		mutate(r)

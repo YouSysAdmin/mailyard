@@ -272,7 +272,12 @@ func sendViaClient(client *smtp.Client, auth smtp.Auth, msg *Message) error {
 		envFrom = msg.EnvelopeFrom
 	}
 
-	if err := client.Mail(EnvelopeAddress(envFrom)); err != nil {
+	from, err := envelopePath("MAIL FROM", envFrom)
+	if err != nil {
+		return err
+	}
+
+	if err := client.Mail(from); err != nil {
 		return wrapSendError("MAIL FROM", envFrom, fmt.Errorf("smtp mail from failed: %w", err))
 	}
 
@@ -282,7 +287,11 @@ func sendViaClient(client *smtp.Client, auth smtp.Auth, msg *Message) error {
 	// whole so the retry offers every recipient again.
 	var refused []*SendError
 	for _, addr := range msg.To {
-		rcpt := EnvelopeAddress(addr)
+		rcpt, err := envelopePath("RCPT TO", addr)
+		if err != nil {
+			return err
+		}
+
 		if err := client.Rcpt(rcpt); err != nil {
 			se := wrapSendError("RCPT TO", rcpt, fmt.Errorf("smtp rcpt to failed: %w", err))
 			if !se.Permanent() || len(msg.To) == 1 {
@@ -362,6 +371,61 @@ func FormatAddress(name, addr string) string {
 	}
 
 	return (&mail.Address{Name: name, Address: addr}).String()
+}
+
+// PathSafe reports whether addr can be written into MAIL FROM or RCPT
+// TO as one path, exactly as it is. net/smtp refuses only CR and LF,
+// so a space or an angle bracket left in a decoded local part reaches
+// the wire as further ESMTP parameters or a second address. The local
+// part must hold no RFC 5322 special and no whitespace or control
+// character. The domain may be an address literal, so brackets and
+// colons are allowed there. Non-ASCII passes for SMTPUTF8.
+func PathSafe(addr string) bool {
+	local, domain, ok := strings.Cut(addr, "@")
+	if !ok || local == "" || domain == "" {
+		return false
+	}
+
+	for _, r := range addr {
+		if r < 0x21 || r == 0x7f {
+			return false
+		}
+	}
+
+	return !strings.ContainsAny(local, "<>()[]\\,;:\"@") && !strings.ContainsAny(domain, "<>()\\,;\"@")
+}
+
+// PathError is an envelope address that is not one SMTP path. Retrying
+// cannot change the address, so it is permanent, and it names no
+// recipient because no server refused anybody.
+type PathError struct {
+	Stage   string
+	Address string
+}
+
+func (e *PathError) Error() string {
+	return fmt.Sprintf("%s: %q cannot be written as one smtp path", e.Stage, e.Address)
+}
+
+// Permanent is always true, see PathError.
+func (e *PathError) Permanent() bool { return true }
+
+// RejectedRecipient is always empty, see PathError.
+func (e *PathError) RejectedRecipient() string { return "" }
+
+// envelopePath is the path written for an envelope address, refused
+// when it is not PathSafe. An empty sender is the null return path.
+func envelopePath(stage, raw string) (string, error) {
+	addr := EnvelopeAddress(raw)
+	if addr == "" && stage == "MAIL FROM" {
+		return "", nil
+	}
+
+	if !PathSafe(addr) {
+		return "", &PathError{Stage: stage, Address: raw}
+	}
+
+	return addr, nil
 }
 
 // EnvelopeAddress extracts the bare email from an RFC 5322 address

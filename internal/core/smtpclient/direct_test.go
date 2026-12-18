@@ -432,3 +432,62 @@ func TestNoRecipientsIsAnError(t *testing.T) {
 		t.Error("a message with no recipients was accepted")
 	}
 }
+
+// A quoted local part decodes to text holding a space and an angle
+// bracket. Written as it is, the rest of it reaches the exchanger as
+// ESMTP parameters and a second address, so it is refused before the
+// command and the other recipients are still delivered.
+func TestAnAddressThatIsNotOnePathNeverReachesTheWire(t *testing.T) {
+	f := &fakeMX{}
+	port := startFakeMX(t, f)
+
+	injected := `"v@evil.test> NOTIFY=SUCCESS,FAILURE X"@b.test`
+	msg := rawMessage()
+	msg.To = []string{injected, "live@example.org"}
+
+	res, err := SendDirect(t.Context(), directCfg(port), []string{"mx.example.org"}, msg)
+	if err != nil {
+		t.Fatalf("SendDirect: %v", err)
+	}
+
+	if _, ok := errors.AsType[*PathError](res.Rejected[injected]); !ok {
+		t.Errorf("rejected map is %v, want a PathError for the injected recipient", res.Rejected)
+	}
+
+	if _, _, rcpts, _, _ := f.snapshot(); !slices.Equal(rcpts, []string{"live@example.org"}) {
+		t.Errorf("the exchanger saw recipients %q", rcpts)
+	}
+
+	msg = rawMessage()
+	msg.EnvelopeFrom = injected
+	if _, err := SendDirect(t.Context(), directCfg(port), []string{"mx.example.org"}, msg); err == nil {
+		t.Fatal("an injected sender was sent")
+	} else if pe, ok := errors.AsType[*PathError](err); !ok || !pe.Permanent() {
+		t.Fatalf("got %v, want a permanent PathError", err)
+	}
+}
+
+func TestPathSafe(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"user@example.org":           true,
+		"first.last+tag@example.org": true,
+		"user@[192.0.2.1]":           true,
+		"user@[IPv6:2001:db8::1]":    true,
+		"jos\u00e9@example.org":      true,
+		"":                           false,
+		"user":                       false,
+		"@example.org":               false,
+		"user@":                      false,
+		"a b@example.org":            false,
+		"a>b@example.org":            false,
+		"v@evil.test> X@b.test":      false,
+		`"quoted"@example.org`:       false,
+		"a@b@example.org":            false,
+		"user@exa mple.org":          false,
+		"user\t@example.org":         false,
+	} {
+		if got := PathSafe(addr); got != want {
+			t.Errorf("PathSafe(%q) = %v, want %v", addr, got, want)
+		}
+	}
+}

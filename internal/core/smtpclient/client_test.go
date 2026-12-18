@@ -297,3 +297,29 @@ func TestOnlyARecipientRejectionNamesARecipient(t *testing.T) {
 		}
 	}
 }
+
+// The project's bounce address and every recipient go through one
+// path check before the command is written, whichever field carried
+// them past validation.
+func TestSendRefusesAnEnvelopeThatIsNotOnePath(t *testing.T) {
+	injected := `"b> envid=q"@example.com`
+	for name, msg := range map[string]*Message{
+		"sender":    {From: "s@example.com", EnvelopeFrom: injected, To: []string{"r@example.com"}, Text: "x"},
+		"recipient": {From: "s@example.com", To: []string{"r@example.com", injected}, Text: "x"},
+	} {
+		// fakeSMTP serves one connection, so each case gets its own.
+		var data strings.Builder
+		addr := fakeSMTP(t, &data)
+		cfg := ServerConfig{Host: "127.0.0.1", Port: addr.(*net.TCPAddr).Port, Encryption: EncryptionNone}
+
+		err := Send(t.Context(), cfg, msg)
+		pe, ok := errors.AsType[*PathError](err)
+		if !ok || !pe.Permanent() || pe.RejectedRecipient() != "" {
+			t.Errorf("%s: got %v, want a permanent PathError naming no recipient", name, err)
+		}
+
+		if data.Len() != 0 {
+			t.Errorf("%s: a message was transmitted:\n%s", name, data.String())
+		}
+	}
+}
