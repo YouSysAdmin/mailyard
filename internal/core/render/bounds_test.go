@@ -212,3 +212,28 @@ func TestAPrintfIsRefusedBeforeItAllocates(t *testing.T) {
 		t.Errorf("ordinary printf: %q, %v", out.Subject, err)
 	}
 }
+
+// An escaper that shrinks what it reads does that work for a few bytes
+// of output, which the output cap cannot see. What an action writes is
+// charged before the escaper reads it.
+func TestAnEscaperThatShrinksItsValueIsCharged(t *testing.T) {
+	src := `{{$a := "x;"}}{{range 22}}{{$a = print $a $a}}{{end}}` +
+		`{{range 100000}}<p style="color: {{$a}}">x</p>{{end}}`
+
+	start := time.Now()
+	_, err := (&Renderer{}).Render(&Input{Subject: "s", HTML: src}, map[string]any{})
+	if !errors.Is(err, ErrTooMuchText) {
+		t.Fatalf("got %v, want ErrTooMuchText", err)
+	}
+
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("refusing took %v", took)
+	}
+
+	// The two predefined escapers keep their place at the end.
+	out, err := (&Renderer{}).Render(&Input{Subject: "s", HTML: `{{.A | html}}{{html .A}}{{.A | urlquery}}`},
+		map[string]any{"A": "a b"})
+	if err != nil || !strings.Contains(out.HTML, "a b") {
+		t.Fatalf("predefined escapers: %v %q", err, out.HTML)
+	}
+}

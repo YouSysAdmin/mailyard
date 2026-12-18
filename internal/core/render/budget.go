@@ -52,6 +52,22 @@ var tickTree = func() *parse.Tree {
 	return trees["tick"]
 }()
 
+// chargeFunc is the call planted at the end of every action that
+// writes a value, ahead of the escapers html/template appends.
+const chargeFunc = "_charge"
+
+// chargeTree lends the command that calls chargeFunc, copied per site
+// for the reason tickTree is.
+var chargeTree = func() *parse.Tree {
+	trees, err := parse.Parse("charge", "{{. | "+chargeFunc+"}}", "", "",
+		map[string]any{chargeFunc: func(v any) any { return v }})
+	if err != nil {
+		panic(err)
+	}
+
+	return trees["charge"]
+}()
+
 // MaxTextBytes bounds the bytes the string functions of one render
 // may read and produce, summed over every call. A variable can be
 // reassigned inside a range, so `{{$a = print $a $a}}` doubles a
@@ -176,6 +192,30 @@ func (b *budget) printf(format string, args ...any) (string, error) {
 	return out, nil
 }
 
+// charge spends the size of a value an action writes. html/template
+// reads the whole value in each escaper, and one that shrinks it - a
+// CSS value refused to ZgotmplZ - does that work for eight bytes of
+// output, which the output cap cannot see.
+func (b *budget) charge(v any) (any, error) {
+	rv := reflect.ValueOf(v)
+	n := 0
+	switch {
+	case !rv.IsValid():
+	case rv.Kind() == reflect.String:
+		n = rv.Len()
+	case rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8:
+		n = rv.Len()
+	default:
+		_, n = printedSize(rv, 0)
+	}
+
+	if err := b.spend(n); err != nil {
+		return nil, err
+	}
+
+	return v, nil
+}
+
 // compare charges a comparison for the strings it reads.
 func (b *budget) compare(fn func(a, b any) (bool, error)) func(a, c any) (bool, error) {
 	return func(x, y any) (bool, error) {
@@ -191,6 +231,7 @@ func (b *budget) compare(fn func(a, b any) (bool, error)) func(a, c any) (bool, 
 func (b *budget) funcs() map[string]any {
 	funcs := maps.Clone(comparisons)
 	funcs[budgetFunc] = b.tick
+	funcs[chargeFunc] = b.charge
 	funcs[digFunc] = dig
 	funcs["printf"] = b.printf
 	funcs["print"] = b.stringer(fmt.Sprint)
@@ -513,7 +554,13 @@ func plantNode(n parse.Node) error {
 
 		return plantList(n.ElseList)
 	case *parse.ActionNode:
-		return checkPipe(n.Pipe)
+		if err := checkPipe(n.Pipe); err != nil {
+			return err
+		}
+
+		plantCharge(n.Pipe)
+
+		return nil
 	case *parse.TemplateNode:
 		return checkPipe(n.Pipe)
 	case *parse.ListNode:
@@ -521,6 +568,29 @@ func plantNode(n parse.Node) error {
 	}
 
 	return nil
+}
+
+// predefinedEscapers are the commands html/template accepts only at
+// the end of a pipeline. Both are budget stringers, charged already.
+var predefinedEscapers = map[string]bool{"html": true, "urlquery": true}
+
+// plantCharge adds the charging call to the end of a pipeline that
+// writes a value. One that declares or assigns a variable writes
+// nothing, and one ending in a predefined escaper is charged by it and
+// could take nothing after it.
+func plantCharge(p *parse.PipeNode) {
+	if p == nil || len(p.Decl) > 0 || len(p.Cmds) == 0 {
+		return
+	}
+
+	if last := p.Cmds[len(p.Cmds)-1]; len(last.Args) > 0 {
+		if id, ok := last.Args[0].(*parse.IdentifierNode); ok && predefinedEscapers[id.Ident] {
+			return
+		}
+	}
+
+	cmd := chargeTree.Root.Nodes[0].(*parse.ActionNode).Pipe.Cmds[1].Copy().(*parse.CommandNode)
+	p.Cmds = append(p.Cmds, cmd)
 }
 
 // wideVerb matches a printf verb whose width or precision runs to
