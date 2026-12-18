@@ -139,3 +139,21 @@ func TestSignAsToleratesARemovedKeyAndNotABrokenOne(t *testing.T) {
 		t.Error("a key that does not open was not an error")
 	}
 }
+
+// A sandbox credential may never send, so its capture never uses a
+// sender's key. An ordinary key opting one message in reached the
+// capture through emails:write and sees the shape a delivery would.
+func TestASandboxKeysCaptureIsNotSigned(t *testing.T) {
+	reg := pgpSender(t, false).sender
+	if capturesSigned(ctxWithKey(true), reg, false) {
+		t.Error("a sandbox key's capture was signed with the sender's key")
+	}
+
+	if !capturesSigned(ctxWithKey(false), reg, false) {
+		t.Error("an ordinary key's capture lost the signature a delivery would carry")
+	}
+
+	if capturesSigned(ctxWithKey(false), reg, true) {
+		t.Error("the caller's opt-out was ignored")
+	}
+}

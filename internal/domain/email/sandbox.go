@@ -10,6 +10,7 @@ import (
 	"github.com/yousysadmin/mailyard/internal/domain/sandbox"
 	perm "github.com/yousysadmin/mailyard/internal/models/permission"
 	sbmodel "github.com/yousysadmin/mailyard/internal/models/sandbox"
+	smodel "github.com/yousysadmin/mailyard/internal/models/sender"
 )
 
 // sandboxIntent decides whether this request is captured rather than
@@ -103,9 +104,8 @@ func (h *Handler) captureSandbox(c fiber.Ctx, rc *domain.RequestContext, req *Se
 		apiKeyID = rc.APIKey.ID
 	}
 
-	// Signed as a delivery would be, so the captured record shows the
-	// multipart/signed shape a recipient's client would see.
-	if reg := NewService(h.Runtime).registeredSender(c.Context(), rc.Project.ID, req.From); signingFor(reg, req.DisableSigning) != "" {
+	reg := NewService(h.Runtime).registeredSender(c.Context(), rc.Project.ID, req.From)
+	if capturesSigned(rc, reg, req.DisableSigning) {
 		if err := signAs(c.Context(), h.Runtime.Store, rc.Project.ID, req.From, msg); err != nil {
 			return nil, err
 		}
@@ -154,4 +154,14 @@ func captureMessage(req *SendRequest) *smtpclient.Message {
 		ListUnsubscribeMailto: req.ListUnsubscribeMailto,
 		ListUnsubscribePost:   req.ListUnsubscribePost,
 	}
+}
+
+// capturesSigned reports whether a capture is signed as a delivery
+// would be, so the record shows the multipart/signed shape a recipient's
+// client would see. Never for a sandbox credential: it may never send,
+// so it never uses a sender's key, or it could mint signed mail in that
+// sender's name and read it back. Any other caller reached the capture
+// through emails:write.
+func capturesSigned(rc *domain.RequestContext, reg *smodel.Sender, disable bool) bool {
+	return signingFor(reg, disable) != "" && !rc.IsSandboxCredential()
 }
