@@ -522,11 +522,14 @@ func (h *Handler) Update(c fiber.Ctx) error {
 			return response.BadRequest(c, refusal)
 		}
 
-		if refusal := unreadableEvent(rc.Permissions, in.Events); refusal != "" {
-			return response.Forbidden(c, refusal)
-		}
-
 		hook.Events = in.Events
+	}
+
+	// Whoever edits a hook chooses where its events go, so the edit
+	// needs read on every event the hook carries afterwards, whichever
+	// field it changes.
+	if refusal := unreadableEvent(rc.Permissions, hook.Events); refusal != "" {
+		return response.Forbidden(c, refusal)
 	}
 
 	// nil is "not sent", an empty list is "no filters": the two decode

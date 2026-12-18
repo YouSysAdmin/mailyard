@@ -124,6 +124,17 @@ func TestAWebhookNeedsReadOnWhatItsEventsDescribe(t *testing.T) {
 		t.Errorf("webhooks only, editing in email.queued: %d %s, want 403", code, body)
 	}
 
+	// Moving the hook moves every event it carries to a new receiver.
+	for _, patch := range []string{`{"url":"https://elsewhere.example.test/in"}`, `{"filters":[]}`} {
+		if code, body := call(hooksOnly, "PATCH", "/webhooks/"+hookID, patch); code != fiber.StatusForbidden {
+			t.Errorf("webhooks only, patching %s on an email hook: %d %s, want 403", patch, code, body)
+		}
+	}
+
+	if code, body := call(withEmails, "PATCH", "/webhooks/"+hookID, `{"url":"https://elsewhere.example.test/in"}`); code != fiber.StatusOK {
+		t.Errorf("with emails:read, moving an email hook: %d %s, want 200", code, body)
+	}
+
 	sent := &whmodel.Delivery{WebhookID: hookID, ProjectID: proj, Event: whmodel.EventEmailSent,
 		Status: whmodel.DeliverySuccess, Attempt: 1, CreatedAt: time.Now().UTC(),
 		Payload: `{"event":"email.sent","data":{"subject":"SECRET-SUBJECT"}}`}
