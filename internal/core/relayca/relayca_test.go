@@ -6,12 +6,15 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"io"
+	"math/big"
 	"net"
 	"slices"
 	"strings"
@@ -436,5 +439,92 @@ func TestTheAuthorityCannotBeChainedFurther(t *testing.T) {
 
 	if !strings.Contains(crt.Subject.CommonName, "Relay") {
 		t.Errorf("subject is %q", crt.Subject.CommonName)
+	}
+}
+
+// hugeRSACSR hand-builds a request naming an RSA modulus of the given
+// size with a signature that does not verify, the shape that made the
+// signature check cost minutes before the key was judged.
+func hugeRSACSR(t *testing.T, bits int) string {
+	t.Helper()
+	n := new(big.Int).Lsh(big.NewInt(1), uint(bits-1))
+	n.Add(n, big.NewInt(99991))
+	pub, err := asn1.Marshal(struct{ N, E *big.Int }{n, big.NewInt(65537)})
+	if err != nil {
+		t.Fatalf("marshal key: %v", err)
+	}
+
+	rsaOID := asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 1}
+	sha256RSA := asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 11}
+	type algo struct {
+		Algorithm  asn1.ObjectIdentifier
+		Parameters asn1.RawValue
+	}
+
+	null := asn1.RawValue{Tag: asn1.TagNull}
+	subject, err := asn1.Marshal(pkix.Name{CommonName: "x"}.ToRDNSequence())
+	if err != nil {
+		t.Fatalf("marshal subject: %v", err)
+	}
+
+	info := struct {
+		Version int
+		Subject asn1.RawValue
+		Key     struct {
+			Algorithm algo
+			PublicKey asn1.BitString
+		}
+		Attributes asn1.RawValue `asn1:"tag:0"`
+	}{Subject: asn1.RawValue{FullBytes: subject}}
+	info.Key.Algorithm = algo{rsaOID, null}
+	info.Key.PublicKey = asn1.BitString{Bytes: pub, BitLength: len(pub) * 8}
+	info.Attributes = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true}
+
+	sig := make([]byte, bits/8)
+	sig[1] = 0x55
+	der, err := asn1.Marshal(struct {
+		Info      any
+		Algorithm algo
+		Signature asn1.BitString
+	}{info, algo{sha256RSA, null}, asn1.BitString{Bytes: sig, BitLength: len(sig) * 8}})
+	if err != nil {
+		t.Fatalf("marshal request: %v", err)
+	}
+
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
+}
+
+func TestAnOversizedRSARequestIsRefusedBeforeItsSignatureIsChecked(t *testing.T) {
+	ca := newCA(t)
+	csrPEM := hugeRSACSR(t, 262144)
+
+	start := time.Now()
+	_, err := ca.SignRequest(csrPEM, RoleNode, "node1.example.com", []string{"node1.example.com"}, time.Now())
+
+	var reqErr *RequestError
+	if !errors.As(err, &reqErr) {
+		t.Fatalf("want a RequestError, got %v", err)
+	}
+
+	if took := time.Since(start); took > 100*time.Millisecond {
+		t.Errorf("refusing the request took %v, the signature was checked first", took)
+	}
+}
+
+func TestAnOrdinaryRSARequestIsStillSigned(t *testing.T) {
+	ca := newCA(t)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "n"}}, key)
+	if err != nil {
+		t.Fatalf("create csr: %v", err)
+	}
+
+	csrPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
+	if _, err := ca.SignRequest(csrPEM, RoleNode, "node1.example.com", []string{"node1.example.com"}, time.Now()); err != nil {
+		t.Fatalf("a 2048-bit rsa request was refused: %v", err)
 	}
 }

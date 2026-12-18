@@ -21,7 +21,7 @@ type registerInput struct {
 	Token string `json:"token" validate:"required"`
 	// CSR is the node's certificate request. It carries the public
 	// half of a key the node generated and never sends.
-	CSR string `json:"csr" validate:"required"`
+	CSR string `json:"csr" validate:"required,max=16384"`
 	// Hostname is the name workers will dial. May be an address.
 	Hostname string `json:"hostname" validate:"required" normalize:"trim,lower"`
 	Port     int    `json:"port"`
@@ -92,7 +92,7 @@ type inboundInput struct {
 type renewInput struct {
 	NodeID string `json:"node_id" validate:"required,uuid" normalize:"trim,lower"`
 	Token  string `json:"token" validate:"required"`
-	CSR    string `json:"csr" validate:"required"`
+	CSR    string `json:"csr" validate:"required,max=16384"`
 }
 
 type reportInput struct {

@@ -4,7 +4,10 @@ package relayca
 
 import (
 	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -164,6 +167,12 @@ func (c *CA) SignRequest(csrPEM string, role Role, cn string, hosts []string, no
 		return "", &RequestError{fmt.Errorf("parse certificate request: %w", err)}
 	}
 
+	// The key is judged before its signature is checked, since the
+	// check costs whatever the key's size makes it cost.
+	if err := acceptableKey(csr.PublicKey); err != nil {
+		return "", &RequestError{err}
+	}
+
 	// A CSR is self-signed by the key it names. Skipping this would
 	// let a caller present somebody else's public key and receive a
 	// certificate for it.
@@ -207,6 +216,25 @@ func (c *CA) SignRequest(csrPEM string, role Role, cn string, hosts []string, no
 	}
 
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), nil
+}
+
+// acceptableKey admits the key types a node generates, at sizes whose
+// signature check costs a fixed amount of work.
+func acceptableKey(pub any) error {
+	switch k := pub.(type) {
+	case *ecdsa.PublicKey:
+		if k.Curve == elliptic.P256() || k.Curve == elliptic.P384() {
+			return nil
+		}
+	case ed25519.PublicKey:
+		return nil
+	case *rsa.PublicKey:
+		if k.N.BitLen() >= certgen.DefaultRSABits {
+			return certgen.CheckRSASize(k)
+		}
+	}
+
+	return fmt.Errorf("certificate request key must be ecdsa p-256 or p-384, ed25519, or rsa %d to %d bits", certgen.DefaultRSABits, certgen.MaxRSABits)
 }
 
 // IssuePair mints a keypair and certificate together, for the client

@@ -43,6 +43,24 @@ const (
 // DefaultRSABits sizes an RSA key when the caller names none.
 const DefaultRSABits = 2048
 
+// MaxRSABits is the largest RSA modulus accepted from anyone else.
+// Every operation on an RSA key costs more than linearly in its size,
+// and a key supplied by a tenant or a sender is used on shared nodes.
+const MaxRSABits = 4096
+
+// ErrRSAKeyTooLarge reports an RSA key above MaxRSABits.
+var ErrRSAKeyTooLarge = fmt.Errorf("an rsa key must be at most %d bits", MaxRSABits)
+
+// CheckRSASize refuses an RSA key above MaxRSABits. Other key types
+// pass, since their cost does not grow with anything a caller picks.
+func CheckRSASize(pub crypto.PublicKey) error {
+	if k, ok := pub.(*rsa.PublicKey); ok && k.N.BitLen() > MaxRSABits {
+		return ErrRSAKeyTooLarge
+	}
+
+	return nil
+}
+
 // Subject is the certificate Subject an operator fills in.
 //
 // A flat struct rather than pkix.Name because pkix.Name carries a
