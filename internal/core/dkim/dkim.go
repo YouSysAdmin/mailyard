@@ -26,9 +26,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 
 	msgdkim "github.com/emersion/go-msgauth/dkim"
+	"github.com/yousysadmin/mailyard/internal/core/certgen"
 )
 
 // DefaultSelector names the DNS record holding the public key:
@@ -218,8 +220,12 @@ const maxVerifications = 5
 //
 // lookup may be nil, in which case the system resolver is used.
 func Verify(r io.Reader, lookup LookupTXT) ([]Result, error) {
+	if lookup == nil {
+		lookup = net.LookupTXT
+	}
+
 	verifications, err := msgdkim.VerifyWithOptions(r, &msgdkim.VerifyOptions{
-		LookupTXT:        lookup,
+		LookupTXT:        boundedKeys(lookup),
 		MaxVerifications: maxVerifications,
 	})
 	if err != nil {
@@ -237,6 +243,61 @@ func Verify(r io.Reader, lookup LookupTXT) ([]Result, error) {
 	}
 
 	return out, nil
+}
+
+// errKeyTooLarge fails a signature whose published key is above the
+// RSA ceiling. The sender publishes the key, so its size is theirs to
+// choose and the verification cost grows faster than the size.
+var errKeyTooLarge = fmt.Errorf("dkim: %w", certgen.ErrRSAKeyTooLarge)
+
+// boundedKeys refuses a key record whose RSA modulus is above
+// certgen.MaxRSABits before go-msgauth verifies anything with it. A
+// record this cannot read is passed through for go-msgauth to judge.
+func boundedKeys(lookup LookupTXT) LookupTXT {
+	return func(domain string) ([]string, error) {
+		records, err := lookup(domain)
+		if err != nil {
+			return records, err
+		}
+
+		for _, rec := range records {
+			if pub := recordKey(rec); pub != nil {
+				if err := certgen.CheckRSASize(pub); err != nil {
+					return nil, errKeyTooLarge
+				}
+			}
+		}
+
+		return records, nil
+	}
+}
+
+// recordKey reads the public key out of a DKIM key record, in either
+// encoding go-msgauth accepts, or nil when there is none to read.
+func recordKey(record string) any {
+	for tag := range strings.SplitSeq(record, ";") {
+		name, value, ok := strings.Cut(tag, "=")
+		if !ok || strings.TrimSpace(name) != "p" {
+			continue
+		}
+
+		der, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(value), ""))
+		if err != nil {
+			return nil
+		}
+
+		if pub, err := x509.ParsePKIXPublicKey(der); err == nil {
+			return pub
+		}
+
+		if pub, err := x509.ParsePKCS1PublicKey(der); err == nil {
+			return pub
+		}
+
+		return nil
+	}
+
+	return nil
 }
 
 // Result is one signature's outcome.

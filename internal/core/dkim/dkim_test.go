@@ -2,8 +2,15 @@ package dkim
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
 	"strings"
 	"testing"
+
+	"github.com/yousysadmin/mailyard/internal/core/certgen"
 )
 
 // Round trip: sign a message and verify it against the public key we
@@ -114,5 +121,47 @@ func TestNewSignerRejectsGarbage(t *testing.T) {
 	priv, _, _ := GenerateKey()
 	if _, err := NewSigner("", "mailyard", priv); err == nil {
 		t.Error("empty domain accepted")
+	}
+}
+
+// A sender publishes its own key, so a signature over a key above the
+// RSA ceiling fails without being verified.
+func TestAKeyAboveTheCeilingFailsTheSignature(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, certgen.MaxRSABits+64)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := NewSigner("example.com", "big", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	signed, err := s.Sign([]byte("From: a@example.com\r\nTo: b@example.net\r\nSubject: hi\r\n\r\nhello\r\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lookup := func(string) ([]string, error) {
+		return []string{TXTValue(base64.StdEncoding.EncodeToString(pubDER))}, nil
+	}
+
+	results, err := Verify(bytes.NewReader(signed), lookup)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+
+	if len(results) != 1 || results[0].Valid || !strings.Contains(results[0].Error, "at most") {
+		t.Fatalf("got %+v, want one failed signature naming the ceiling", results)
 	}
 }
