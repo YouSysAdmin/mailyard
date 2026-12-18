@@ -3,6 +3,7 @@
 package relaynode
 
 import (
+	"net/netip"
 	"strings"
 	"time"
 
@@ -61,9 +62,12 @@ func (h *Handler) List(c fiber.Ctx) error {
 		// Only an approved node's address matters for SPF. Listing a
 		// pending one would have the operator authorize a machine that
 		// is not sending, and quietly leave it authorized if it never
-		// gets approved.
-		if v.Status == ssmodel.StatusEnabled && n.PublicIP != "" {
-			ips = append(ips, "ip4:"+n.PublicIP)
+		// gets approved. Platform nodes only: a tenant's node reports
+		// its own address, and listing it would have the operator
+		// authorize a machine the tenant chose for the platform's own
+		// bounce domain.
+		if n.Platform() && v.Status == ssmodel.StatusEnabled && n.PublicIP != "" {
+			ips = append(ips, spfMechanism(n.PublicIP))
 		}
 
 		// Same rule for the MX list, and for the same reason: pointing
@@ -305,4 +309,19 @@ func (h *Handler) adminNode(c fiber.Ctx) (*nodemodel.Node, *ssmodel.Shared, erro
 	}
 
 	return node, srv, nil, true
+}
+
+// spfMechanism is the SPF term authorizing one address, ip6 for an IPv6
+// one, which an ip4 term does not match.
+func spfMechanism(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return "ip4:" + ip
+	}
+
+	if addr = addr.Unmap(); addr.Is6() {
+		return "ip6:" + addr.String()
+	}
+
+	return "ip4:" + addr.String()
 }
