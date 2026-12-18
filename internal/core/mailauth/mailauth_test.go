@@ -5,6 +5,7 @@ package mailauth
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yousysadmin/mailyard/internal/core/dkim"
 )
@@ -235,5 +236,25 @@ func TestAuthenticationResultsNamesThePolicy(t *testing.T) {
 	})
 	if !strings.Contains(h, "dmarc=fail (p=reject) header.from=secure.paypal.com") {
 		t.Errorf("header %q does not name the applied policy", h)
+	}
+}
+
+// A From folded over many lines is unfolded in one pass, and past the
+// ceiling it is no address at all.
+func TestAFoldedFromIsReadInLinearTime(t *testing.T) {
+	raw := []byte("From: a@example.com" + strings.Repeat("\r\n x", 300000) + "\r\nTo: b@example.net\r\n\r\nbody\r\n")
+
+	start := time.Now()
+	got := headerAddress(raw, "From")
+	if took := time.Since(start); took > 500*time.Millisecond {
+		t.Errorf("reading the header took %v", took)
+	}
+
+	if got != "" {
+		t.Errorf("a %d byte From was read as an address", len(raw))
+	}
+
+	if got := headerAddress([]byte("From: A\r\n <a@example.com>\r\n\r\n"), "From"); got != "A <a@example.com>" {
+		t.Errorf("an ordinary folded From reads %q", got)
 	}
 }

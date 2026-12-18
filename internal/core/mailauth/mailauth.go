@@ -287,13 +287,19 @@ func alignedWith(authDomain, fromDomain string, strict bool) bool {
 func headerAddress(raw []byte, name string) string {
 	prefix := strings.ToLower(name) + ":"
 	headers, _, _ := bytes.Cut(raw, []byte("\r\n\r\n"))
-	var value string
+	var value strings.Builder
 	var found bool
 	for line := range strings.SplitSeq(string(headers), "\r\n") {
 		if found {
 			// Folded continuation lines start with whitespace.
 			if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
-				value += " " + strings.TrimSpace(line)
+				// No address is this long, so there is no usable one.
+				if value.Len() > maxHeaderValue {
+					return ""
+				}
+
+				value.WriteByte(' ')
+				value.WriteString(strings.TrimSpace(line))
 				continue
 			}
 
@@ -301,13 +307,16 @@ func headerAddress(raw []byte, name string) string {
 		}
 
 		if strings.HasPrefix(strings.ToLower(line), prefix) {
-			value = strings.TrimSpace(line[len(prefix):])
+			value.WriteString(strings.TrimSpace(line[len(prefix):]))
 			found = true
 		}
 	}
 
-	return value
+	return value.String()
 }
+
+// maxHeaderValue bounds an unfolded address header.
+const maxHeaderValue = 64 << 10
 
 // domainOf is the lowercase host part of an address, tolerating a
 // display name around it.
