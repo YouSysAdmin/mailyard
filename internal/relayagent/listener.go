@@ -130,7 +130,15 @@ func (s *session) Auth(string) (sasl.Server, error) {
 // message being handed over.
 func (s *session) Mail(from string, _ *smtp.MailOptions) error {
 	// An empty MAIL FROM is legal and means a null return path, which
-	// is what a bounce report itself carries.
+	// is what a bounce report itself carries. Anything else is kept
+	// only as one path, the form it is written back out in.
+	if from != "" && !smtpclient.PathSafe(from) {
+		s.backend.Log.Warn("relay node: refused a sender",
+			"from", safetext.MaskAddress(from), "remote", s.remote, "reason", "not one smtp path")
+
+		return &smtp.SMTPError{Code: 501, Message: "sender is not a valid address"}
+	}
+
 	s.from = from
 	s.to = nil
 
@@ -140,15 +148,16 @@ func (s *session) Mail(from string, _ *smtp.MailOptions) error {
 // Rcpt implements smtp.Session, adding one recipient this node is
 // being asked to deliver to.
 func (s *session) Rcpt(to string, _ *smtp.RcptOptions) error {
-	addr := smtpclient.EnvelopeAddress(to)
-	if _, err := mail.ParseAddress(addr); err != nil {
+	// The path is checked and spooled as go-smtp decoded it, never
+	// decoded again, so what is checked is what is sent.
+	if _, err := mail.ParseAddress(to); err != nil || !smtpclient.PathSafe(to) {
 		s.backend.Log.Warn("relay node: refused a recipient",
-			"rcpt", safetext.MaskAddress(to), "remote", s.remote, "reason", "not a valid address")
+			"rcpt", safetext.MaskAddress(to), "remote", s.remote, "reason", "not one smtp path")
 
 		return &smtp.SMTPError{Code: 501, Message: "recipient is not a valid address"}
 	}
 
-	s.to = append(s.to, addr)
+	s.to = append(s.to, to)
 
 	return nil
 }

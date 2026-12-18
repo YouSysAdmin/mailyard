@@ -236,11 +236,11 @@ func (d *Deliverer) attempt(ctx context.Context, m *Message) {
 	})
 	cancel()
 	if err != nil {
-		if se, ok := errors.AsType[*smtpclient.SendError](err); ok && se.Permanent() {
+		if permanent(err) {
 			// The destination refused the message itself, not one
-			// recipient. That is the domain's answer and retrying
-			// asks the same question again.
-			d.giveUp(ctx, m, se.Error())
+			// recipient, or the envelope cannot be written at all.
+			// Retrying asks the same question again.
+			d.giveUp(ctx, m, err.Error())
 
 			return
 		}
@@ -260,10 +260,10 @@ func (d *Deliverer) attempt(ctx context.Context, m *Message) {
 
 	var retry []string
 	for rcpt, rerr := range res.Rejected {
-		if se, ok := errors.AsType[*smtpclient.SendError](rerr); ok && se.Permanent() {
+		if permanent(rerr) {
 			d.report(ctx, Outcome{
 				EmailID: m.EmailID, Recipient: rcpt, Permanent: true,
-				Reason: se.Error(),
+				Reason: rerr.Error(),
 			})
 			continue
 		}
@@ -292,6 +292,18 @@ func (d *Deliverer) attempt(ctx context.Context, m *Message) {
 
 	m.Recipients = retry
 	d.defer_(m, "some recipients deferred")
+}
+
+// permanent reports a refusal that retrying cannot change: a 5xx reply,
+// or an envelope address that is not one SMTP path.
+func permanent(err error) bool {
+	if se, ok := errors.AsType[*smtpclient.SendError](err); ok {
+		return se.Permanent()
+	}
+
+	_, ok := errors.AsType[*smtpclient.PathError](err)
+
+	return ok
 }
 
 // defaultAttemptTimeout matches the platform worker's attempt_timeout

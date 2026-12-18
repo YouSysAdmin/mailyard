@@ -620,3 +620,21 @@ func TestAStalledDestinationEndsTheAttempt(t *testing.T) {
 		t.Fatalf("a timed out attempt must defer: %d queued, outcomes %+v", len(left), *outcomes)
 	}
 }
+
+// An envelope the node cannot write as one path is given up at once,
+// never retried until it expires.
+func TestAnUnwritableEnvelopeIsFinal(t *testing.T) {
+	s := testSpool(t)
+	m := queued(ids.New())
+	if err := s.Put(m, []byte(rawBody)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	send := &fakeSender{err: &smtpclient.PathError{Stage: "MAIL FROM", Address: `"a b"@x.test`}}
+	d, _ := testDeliverer(t, s, send)
+	d.pass(t.Context())
+
+	if left, _ := s.All(); len(left) != 0 {
+		t.Error("a message with an unwritable envelope is still being retried")
+	}
+}
