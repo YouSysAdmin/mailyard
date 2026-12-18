@@ -10,6 +10,7 @@ package eventstream
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"time"
 
@@ -30,8 +31,9 @@ type Handler struct {
 // heartbeat keeps idle connections open. Proxies and load balancers
 // close a connection that has been silent too long, and the browser
 // would then reconnect in a loop. A comment line costs nothing and is
-// ignored by EventSource.
-const heartbeat = 25 * time.Second
+// ignored by EventSource. Each beat also re-checks the caller's access,
+// see stillAllowed. A variable so a test can beat faster.
+var heartbeat = 25 * time.Second
 
 // MaxStreamLife caps a single connection. EventSource reconnects
 // automatically, so recycling costs the reader nothing and stops a
@@ -66,6 +68,11 @@ func (h *Handler) Stream(c fiber.Ctx) error {
 
 	projectID := rc.Project.ID
 	perms := rc.Permissions
+	sessionID := rc.SessionID
+	var userID string
+	if rc.User != nil {
+		userID = rc.User.ID
+	}
 
 	c.Set(fiber.HeaderContentType, "text/event-stream")
 	c.Set(fiber.HeaderCacheControl, "no-cache")
@@ -92,6 +99,7 @@ func (h *Handler) Stream(c fiber.Ctx) error {
 		defer safego.Recover(h.Runtime.Log, "eventstream: stream", "project_id", projectID)
 		defer sub.Close()
 
+		ctx := context.Background()
 		deadline := time.NewTimer(MaxStreamLife)
 		defer deadline.Stop()
 		ticker := time.Tick(heartbeat)
@@ -117,6 +125,20 @@ func (h *Handler) Stream(c fiber.Ctx) error {
 					return
 				}
 			case <-ticker:
+				// The middleware decided once, at open. A session
+				// revoked or a membership changed since must not keep
+				// the feed, so the decision is taken again here.
+				// A stream with no account behind it (auth disabled)
+				// has nothing to re-check.
+				if userID != "" {
+					now, ok := h.stillAllowed(ctx, sessionID, userID, projectID)
+					if !ok {
+						return
+					}
+
+					perms = now
+				}
+
 				// A comment line. EventSource ignores it, proxies see
 				// traffic.
 				if _, err := w.WriteString(": ping\n\n"); err != nil {
@@ -135,6 +157,42 @@ func (h *Handler) Stream(c fiber.Ctx) error {
 			}
 		}
 	})
+}
+
+// stillAllowed re-takes the decision the middleware took when the
+// stream opened: the session is live, the account is enabled, and it
+// still holds notifications:read in the project. It answers the
+// permission set events are filtered against from now on.
+func (h *Handler) stillAllowed(ctx context.Context, sessionID, userID, projectID string) (permission.Set, bool) {
+	rt := h.Runtime
+	now := time.Now().UTC()
+	if _, hit := rt.Sessions.Lookup(sessionID, now); !hit {
+		sess, err := rt.Store.Session.Get(ctx, sessionID)
+		if err != nil || sess == nil || !sess.Active(now) {
+			return permission.Set{}, false
+		}
+	}
+
+	u, err := rt.Store.User.GetByID(ctx, userID)
+	if err != nil || u == nil || u.Disabled {
+		return permission.Set{}, false
+	}
+
+	perms := permission.NewSet(permission.All)
+	if !u.IsAdmin() {
+		m, err := rt.Store.Project.GetMember(ctx, projectID, userID)
+		if err != nil || m == nil {
+			return permission.Set{}, false
+		}
+
+		perms = permission.ForMember(m.Owner, m.RolePermissions, m.HasRole)
+	}
+
+	if !perms.Has(permission.ResourceNotifications, permission.ActionRead) {
+		return permission.Set{}, false
+	}
+
+	return perms, true
 }
 
 // visible reports whether perms may read what an event of this type
