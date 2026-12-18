@@ -85,7 +85,7 @@ type Dispatcher struct {
 	cfg    Config
 	log    *slog.Logger
 	client *http.Client
-	sem    chan struct{}
+	sem    *fairSlots
 	wg     sync.WaitGroup
 	quit   chan struct{}
 
@@ -113,7 +113,7 @@ func New(sink Sink, cfg Config, log *slog.Logger) *Dispatcher {
 		cfg:    cfg,
 		log:    log,
 		client: safedial.Client(cfg.Timeout, cfg.AllowPrivateTargets),
-		sem:    make(chan struct{}, maxConcurrent),
+		sem:    newFairSlots(maxConcurrent),
 		quit:   make(chan struct{}),
 
 		pending: map[string]int{},
@@ -251,8 +251,9 @@ func (d *Dispatcher) slot(projID string) chan struct{} {
 	return s
 }
 
-// acquire takes the project's slot and then a global one, or reports
-// false when the dispatcher quit first.
+// acquire takes the project's slot and then a shared one, handed out
+// fairly across projects (see fairSlots), or reports false when the
+// dispatcher quit first.
 func (d *Dispatcher) acquire(projID string) (release func(), ok bool) {
 	own := d.slot(projID)
 	select {
@@ -261,16 +262,14 @@ func (d *Dispatcher) acquire(projID string) (release func(), ok bool) {
 		return nil, false
 	}
 
-	select {
-	case d.sem <- struct{}{}:
-	case <-d.quit:
+	if !d.sem.acquire(projID, d.quit) {
 		<-own
 
 		return nil, false
 	}
 
 	return func() {
-		<-d.sem
+		d.sem.release(projID)
 		<-own
 	}, true
 }

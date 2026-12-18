@@ -292,7 +292,7 @@ func TestAPanickingPostReturnsItsSlots(t *testing.T) {
 
 	d.Close(2 * time.Second)
 
-	if got := len(d.sem); got != 0 {
+	if got := maxConcurrent - d.sem.free; got != 0 {
 		t.Errorf("%d global slots still held after the panics", got)
 	}
 
