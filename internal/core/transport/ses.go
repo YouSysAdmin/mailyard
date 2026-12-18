@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -97,7 +99,7 @@ func openSES(spec Spec) (Transport, error) {
 		// anywhere, including into the metadata service. Ours refuses a
 		// private address on a tenant's row and costs nothing on the
 		// real endpoint, which is public.
-		o.HTTPClient = safedial.Client(sesHTTPTimeout, !spec.GuardPrivate)
+		o.HTTPClient = boundedBody(safedial.Client(sesHTTPTimeout, !spec.GuardPrivate), sesMaxResponseBytes)
 	}}
 
 	if spec.Username != "" {
@@ -279,6 +281,70 @@ func classifySES(err error) error {
 
 	return &sesFailure{err: err}
 }
+
+// sesMaxResponseBytes caps one provider response. A real SES answer is
+// a few KiB, and the endpoint is a tenant's choice, so the SDK, which
+// buffers the whole body, must not be handed more than this.
+const sesMaxResponseBytes = 1 << 20
+
+// errSESResponseTooLarge is a response past sesMaxResponseBytes, and
+// transient like any other unclassified failure.
+var errSESResponseTooLarge = errors.New("ses: the provider response is larger than any SES answer")
+
+// boundedBody wraps the client's transport so a response whose body
+// passes max fails instead of being read on.
+func boundedBody(c *http.Client, maxBytes int64) *http.Client {
+	base := c.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+
+	c.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		resp, err := base.RoundTrip(r)
+		if err != nil {
+			return nil, err
+		}
+
+		if resp.ContentLength > maxBytes {
+			_ = resp.Body.Close()
+
+			return nil, errSESResponseTooLarge
+		}
+
+		resp.Body = &cappedBody{rc: resp.Body, left: maxBytes}
+
+		return resp, nil
+	})
+
+	return c
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// cappedBody fails a read once the body has gone past left bytes. A
+// body of exactly the cap still ends in io.EOF.
+type cappedBody struct {
+	rc   io.ReadCloser
+	left int64
+}
+
+func (b *cappedBody) Read(p []byte) (int, error) {
+	if int64(len(p)) > b.left+1 {
+		p = p[:b.left+1]
+	}
+
+	n, err := b.rc.Read(p)
+	b.left -= int64(n)
+	if b.left < 0 {
+		return 0, errSESResponseTooLarge
+	}
+
+	return n, err
+}
+
+func (b *cappedBody) Close() error { return b.rc.Close() }
 
 // is reports whether err wraps an error of type E. It exists so
 // classifySES can list the exception types it recognises one per line.

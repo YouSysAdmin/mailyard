@@ -380,3 +380,27 @@ func TestAProviderThatReSignsSaysSo(t *testing.T) {
 		t.Error("an unknown provider reported that it re-signs")
 	}
 }
+
+// The endpoint is a tenant's choice and the SDK buffers whatever comes
+// back, so an answer far larger than any SES reply fails instead, on
+// success and on an error status alike, declared or streamed.
+func TestSESRefusesAnOversizedResponse(t *testing.T) {
+	big := strings.Repeat("x", 4<<20)
+	for name, reply := range map[string]func(http.ResponseWriter){
+		"success": func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"MessageId":"` + big + `"}`)) },
+		"server error": func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(big))
+		},
+		"no declared length": func(w http.ResponseWriter) { w.(http.Flusher).Flush(); _, _ = w.Write([]byte(big)) },
+	} {
+		srv := fakeSES(t, nil, reply)
+		tr := openTestSES(t, srv.URL, map[string]string{OptSESRegion: "eu-central-1"})
+
+		msg := &smtpclient.Message{From: "a@example.com", To: []string{"b@example.net"}, Subject: "s", Text: "t"}
+		err := tr.Send(t.Context(), msg)
+		if !errors.Is(err, errSESResponseTooLarge) {
+			t.Errorf("%s: got %v, want the response size refusal", name, err)
+		}
+	}
+}
