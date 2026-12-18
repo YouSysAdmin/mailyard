@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/yousysadmin/mailyard/internal/domain/store"
+	dommodel "github.com/yousysadmin/mailyard/internal/models/domain"
 	emailmodel "github.com/yousysadmin/mailyard/internal/models/email"
 	projmodel "github.com/yousysadmin/mailyard/internal/models/project"
 	ssmodel "github.com/yousysadmin/mailyard/internal/models/smtpserver"
@@ -23,9 +24,33 @@ func (f *returnPathProjects) Get(context.Context, string) (*projmodel.Project, e
 	return f.proj, nil
 }
 
+// returnPathDomains answers that the project may still send as
+// bounce.user.com, and as nothing else.
+type returnPathDomains struct{ store.DomainStore }
+
+func (returnPathDomains) GetVerifiedCoveringFor(_ context.Context, name, _ string) (*dommodel.Domain, error) {
+	if name == "bounce.user.com" {
+		return &dommodel.Domain{Domain: name}, nil
+	}
+
+	return nil, nil
+}
+
+// bounceDomainToo adds bounce.user.com to whatever the wrapped store
+// answers.
+type bounceDomainToo struct{ store.DomainStore }
+
+func (b bounceDomainToo) GetVerifiedCoveringFor(ctx context.Context, name, projID string) (*dommodel.Domain, error) {
+	if name == "bounce.user.com" {
+		return &dommodel.Domain{Domain: name}, nil
+	}
+
+	return b.DomainStore.GetVerifiedCoveringFor(ctx, name, projID)
+}
+
 func returnPathProcessor(platform string, proj *projmodel.Project) *Processor {
 	return &Processor{
-		Store:         &store.Store{Project: &returnPathProjects{proj: proj}},
+		Store:         &store.Store{Project: &returnPathProjects{proj: proj}, Domain: returnPathDomains{}},
 		Log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
 		BounceAddress: platform,
 	}
@@ -84,6 +109,16 @@ func TestReturnPathFollowsTheServer(t *testing.T) {
 			want:     "noreply@user.com",
 		},
 		{
+			// Checked when saved, and checked again here: a share
+			// revoked or a domain deleted since leaves the address on
+			// a domain this project may no longer send as.
+			name:     "a bounce address on a domain the project lost falls back to the sender",
+			platform: "",
+			proj:     &projmodel.Project{ID: "e66e7a4d-9e6c-4884-869a-cf9ffcf22181", BounceAddress: "bounces@revoked.example"},
+			srv:      &ssmodel.Server{ID: "e225ddc5-d236-4b3d-8892-08db6fdc9696", ProjectID: "e66e7a4d-9e6c-4884-869a-cf9ffcf22181"},
+			want:     "noreply@user.com",
+		},
+		{
 			// The platform address must not leak onto a tenant's relay:
 			// our SPF does not authorize their IP, so it would fail.
 			name:     "a tenant server with no address does not borrow the platform one",
@@ -129,6 +164,7 @@ func TestFailoverRecomputesTheReturnPathPerServer(t *testing.T) {
 	p.Store.Project = &returnPathProjects{proj: &projmodel.Project{
 		ID: "proj-a", BounceAddress: "bounces@bounce.user.com",
 	}}
+	p.Store.Domain = bounceDomainToo{p.Store.Domain}
 
 	p.Process(t.Context(), delivery())
 

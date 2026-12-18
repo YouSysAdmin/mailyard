@@ -579,11 +579,38 @@ func (p *Processor) returnPathFor(ctx context.Context, e *emailmodel.Email, srv 
 			// send costs the message.
 			p.Log.Warn("email: return path lookup failed", "project_id", e.ProjectID, "err", err)
 		case w != nil:
-			bounce.addr = w.BounceAddress
+			bounce.addr = p.stillOwned(ctx, e.ProjectID, w.BounceAddress)
 		}
 	}
 
 	return orSender(bounce.addr, e)
+}
+
+// stillOwned is the project's bounce address while its domain is still
+// one the project may send as, and empty otherwise. It was checked when
+// saved, and a share revoked or a domain deleted since must not leave
+// the project using a return path on somebody else's domain.
+func (p *Processor) stillOwned(ctx context.Context, projID, addr string) string {
+	if addr == "" {
+		return ""
+	}
+
+	_, host, _ := strings.CutLast(addr, "@")
+	d, err := p.Store.Domain.GetVerifiedCoveringFor(ctx, strings.ToLower(host), projID)
+	if err != nil {
+		p.Log.Warn("email: return path domain lookup failed", "project_id", projID, "err", err)
+
+		return ""
+	}
+
+	if d == nil {
+		p.Log.Warn("email: the project's bounce address is no longer on a domain it may send as, using the sender",
+			"project_id", projID)
+
+		return ""
+	}
+
+	return addr
 }
 
 // projectBounce is the project's bounce address, read once per
