@@ -283,9 +283,9 @@ func (b *Builder) acmeOrSelfSigned(self tls.Certificate) func(*tls.ClientHelloIn
 //
 // autocert's own TLSConfig offers h2, which fasthttp cannot speak at
 // all: a client negotiates it, sends the HTTP/2 preface, and fasthttp
-// reads that as a request line. Measured - a Go client preferring h2
-// gets "frame too large, note that the frame header looked like an
-// HTTP/1.1 header" where http/1.1 gets 200.
+// reads that as a request line. A Go client preferring h2 gets "frame
+// too large, note that the frame header looked like an HTTP/1.1
+// header" where http/1.1 gets 200.
 //
 // acme-tls/1 is advertised even with ACME off, which is what makes
 // turning ACME on a setting rather than a restart. It costs nothing,

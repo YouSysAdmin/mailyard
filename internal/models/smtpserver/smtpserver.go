@@ -178,14 +178,12 @@ func (s *Server) IsNode() bool { return s.NodeID != "" }
 // Two reasons it can be true. The operator ticked the box, or the
 // PROVIDER signs the message itself - and the second is not a setting.
 // SES rewrites Date and Message-ID, both in the signed header set, so a
-// signature applied on the way to it is guaranteed to arrive broken. That
-// made the checkbox a choice with one correct answer, and choosing wrong
-// produced no visible symptom: a broken signature is ignored rather than
-// punished, so the mail simply stopped being authenticated by us.
+// signature applied on the way to it is guaranteed to arrive broken. A
+// broken signature is ignored rather than punished, so nothing would
+// show it: the mail simply stops being authenticated by us.
 //
-// Computed rather than trusted from the column, so a row written before
-// this existed, or a PATCH clearing the flag, cannot bring the broken
-// signature back.
+// Computed rather than trusted from the column, so a stored flag or a
+// PATCH clearing it cannot bring the broken signature back.
 func (s *Server) SkipsDKIM() bool {
 	return s.SkipDKIM || ReSigns(s.Provider)
 }
@@ -194,12 +192,9 @@ func (s *Server) SkipsDKIM() bool {
 // the row that gets written and the object handed back to the caller say
 // the same thing.
 //
-// Called by the store rather than by each handler. With the store
-// writing the effective value and the handler returning the object it
-// was given, the database says skip_dkim = true and the API
-// answered false about the same row - the row was right and the response
-// lied about it. Doing it here means every writer gets it, including one
-// added later that would not have known to ask.
+// Called by the store rather than by each handler, so the row and the
+// response about it cannot disagree, and every writer gets it,
+// including one added later that would not have known to ask.
 func (s *Server) Normalize() {
 	s.SkipDKIM = s.SkipsDKIM()
 	if s.Provider == "" {

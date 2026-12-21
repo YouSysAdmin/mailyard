@@ -20,9 +20,9 @@ import (
 //
 // A SHARE IS AN OFFER UNTIL THE OTHER PROJECT ACCEPTS IT. The owner
 // names a slug, and nothing stops it naming any slug on the
-// installation, so before this a project could be made to send as a
-// stranger's domain with no say in it, and the stranger learned the
-// project's name from the grant list. A pending grant covers no
+// installation, so without consent a project could be made to send as
+// a stranger's domain, and the stranger would learn the project's name
+// from the grant list. A pending grant covers no
 // sending and shows the owner the slug it typed. The grantee sees the
 // offer under shared on its domain list, and answers it through
 // /domains/:id/shares, which is addressed by the OWNER's domain id and

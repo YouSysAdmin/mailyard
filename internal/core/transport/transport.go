@@ -314,9 +314,9 @@ func Providers() []Descriptor {
 // ValidateOptions refuses a spec missing an option its provider requires.
 //
 // Called on the write path, because Open is called on the delivery path
-// and that is too late: a SES row with no region was created as enabled,
-// looked healthy in the console, and failed every message with an error
-// only the log carried. Found by pressing the button.
+// and that is too late: a SES row with no region would be created as
+// enabled, look healthy in the console, and fail every message with an
+// error only the log carries.
 //
 // Declarative, from the descriptor, rather than by opening the transport:
 // opening a SES client with no key pair walks the credential chain, which
