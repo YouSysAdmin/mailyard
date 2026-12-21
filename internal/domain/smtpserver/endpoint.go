@@ -514,7 +514,7 @@ func testSpec(ctx context.Context, srv *ssmodel.Server,
 		dialTLS = built
 	}
 
-	spec := srv.Spec(dialTLS)
+	spec := transport.SpecFor(srv, dialTLS)
 	if allowPrivate {
 		spec.GuardPrivate = false
 	}
@@ -587,7 +587,7 @@ func testNode(c fiber.Ctx, rt *env.Runtime, srv *ssmodel.Server) error {
 // this moment and the dial - safedial in the transport is what holds.
 // Off with sending.allow_private_smtp_targets, like the dialer.
 func (h *Handler) refusePrivateTarget(c fiber.Ctx, srv *ssmodel.Server) (bool, error) {
-	if h.Runtime.Config.Sending.AllowPrivateSMTPTargets || !srv.Spec(nil).GuardPrivate {
+	if h.Runtime.Config.Sending.AllowPrivateSMTPTargets || !transport.SpecFor(srv, nil).GuardPrivate {
 		return true, nil
 	}
 

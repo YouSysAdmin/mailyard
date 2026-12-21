@@ -27,18 +27,13 @@ import (
 	"time"
 
 	"github.com/yousysadmin/mailyard/internal/core/smtpclient"
+	ssmodel "github.com/yousysadmin/mailyard/internal/models/smtpserver"
 )
 
-// Provider ids. Stored in smtp_servers.provider, so these strings are
-// data and may not be renamed without a migration.
+// Provider ids, named in the server model, which stores them.
 const (
-	// ProviderSMTP is a dial, and the default: an empty column reads as
-	// this, which is what keeps every row that predates providers
-	// behaving exactly as it did.
-	ProviderSMTP = "smtp"
-
-	// ProviderSES is Amazon SES over its own API.
-	ProviderSES = "ses"
+	ProviderSMTP = ssmodel.ProviderSMTP
+	ProviderSES  = ssmodel.ProviderSES
 )
 
 // Spec is what a stored server row says about reaching a provider.
@@ -107,6 +102,40 @@ func (s Spec) Option(key string) string {
 	}
 
 	return s.Options[key]
+}
+
+// SpecFor says how to reach a server row, and is the one place that
+// answers it.
+//
+// Everything a transport needs and nothing about the row it does not: no
+// project, no group, no status. The TLS override is resolved by the
+// caller, because for a relay node it needs a certificate this package
+// cannot reach.
+//
+// GuardPrivate is decided HERE, from tenancy, because this is the one
+// place a row becomes a dial target: every project row gets the guard,
+// a relay node included, since its host is whatever a member typed or
+// a project API key enrolled. A shared server (no ProjectID -
+// resolveShared hands back the embedded value), shared pool nodes
+// included, was placed by the operator and frequently sits on this
+// very network, so it does not. The operator's global override is
+// applied by the caller, which is where the config is.
+func SpecFor(s *ssmodel.Server, nodeTLS *tls.Config) Spec {
+	return Spec{
+		Provider:     s.Provider,
+		Host:         s.Host,
+		Port:         s.Port,
+		Username:     s.Username,
+		Password:     s.Password,
+		Encryption:   s.Encryption,
+		TLS:          nodeTLS,
+		Options:      s.ProviderConfig,
+		GuardPrivate: s.ProjectID != "",
+
+		// The shared pool is the operator's own. A project row gets it
+		// only from a caller that knows it is the platform mail project.
+		AmbientCredentials: s.ProjectID == "",
+	}
 }
 
 // provider returns the id to dispatch on, treating empty as smtp.

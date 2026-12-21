@@ -4,8 +4,6 @@ package smtpserver
 
 import (
 	"testing"
-
-	"github.com/yousysadmin/mailyard/internal/core/transport"
 )
 
 // The row cannot bring a broken signature back.
@@ -24,10 +22,10 @@ func TestASigningProviderIsNeverSignedForLocally(t *testing.T) {
 		want bool
 	}{
 		"ses with the flag off": {
-			Server{Provider: transport.ProviderSES, SkipDKIM: false}, true,
+			Server{Provider: ProviderSES, SkipDKIM: false}, true,
 		},
 		"ses with the flag on": {
-			Server{Provider: transport.ProviderSES, SkipDKIM: true}, true,
+			Server{Provider: ProviderSES, SkipDKIM: true}, true,
 		},
 
 		// An ordinary dial does not touch the signed headers, so there the

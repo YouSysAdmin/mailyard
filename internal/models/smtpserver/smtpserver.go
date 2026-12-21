@@ -5,12 +5,28 @@
 package smtpserver
 
 import (
-	"crypto/tls"
 	"strings"
 	"time"
-
-	"github.com/yousysadmin/mailyard/internal/core/transport"
 )
+
+// Provider ids. Stored in smtp_servers.provider, so these strings are
+// data and may not be renamed without a migration.
+const (
+	// ProviderSMTP is a dial, and the default: an empty column reads as
+	// this, which is what keeps every row that predates providers
+	// behaving exactly as it did.
+	ProviderSMTP = "smtp"
+
+	// ProviderSES is Amazon SES over its own API.
+	ProviderSES = "ses"
+)
+
+// ReSigns reports whether a provider signs the message itself, so our
+// own signature must not be applied. SES rewrites Date and Message-ID,
+// both in the signed header set.
+func ReSigns(provider string) bool {
+	return provider == ProviderSES
+}
 
 // Statuses. Disabled servers are never picked for delivery. Invalid
 // is set by a failed test-connection and cleared by a successful one.
@@ -171,7 +187,7 @@ func (s *Server) IsNode() bool { return s.NodeID != "" }
 // this existed, or a PATCH clearing the flag, cannot bring the broken
 // signature back.
 func (s *Server) SkipsDKIM() bool {
-	return s.SkipDKIM || transport.ReSigns(s.Provider)
+	return s.SkipDKIM || ReSigns(s.Provider)
 }
 
 // Normalize settles the fields that are derived rather than chosen, so
@@ -187,7 +203,7 @@ func (s *Server) SkipsDKIM() bool {
 func (s *Server) Normalize() {
 	s.SkipDKIM = s.SkipsDKIM()
 	if s.Provider == "" {
-		s.Provider = transport.ProviderSMTP
+		s.Provider = ProviderSMTP
 	}
 
 	// A domain that arrived with whitespace or in capitals would be
@@ -200,39 +216,6 @@ func (s *Server) Normalize() {
 	// but says nothing about a stray space.
 	for i, d := range s.AllowedDomains {
 		s.AllowedDomains[i] = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(d), "@")))
-	}
-}
-
-// Spec says how to reach this row, and is the one place that answers it.
-//
-// Everything a transport needs and nothing about the row it does not: no
-// project, no group, no status. The TLS override is resolved by the
-// caller, because for a relay node it needs a certificate this package
-// cannot reach.
-//
-// GuardPrivate is decided HERE, from tenancy, because this is the one
-// place a row becomes a dial target: every project row gets the guard,
-// a relay node included, since its host is whatever a member typed or
-// a project API key enrolled. A shared server (no ProjectID -
-// resolveShared hands back the embedded value), shared pool nodes
-// included, was placed by the operator and frequently sits on this
-// very network, so it does not. The operator's global override is
-// applied by the caller, which is where the config is.
-func (s *Server) Spec(nodeTLS *tls.Config) transport.Spec {
-	return transport.Spec{
-		Provider:     s.Provider,
-		Host:         s.Host,
-		Port:         s.Port,
-		Username:     s.Username,
-		Password:     s.Password,
-		Encryption:   s.Encryption,
-		TLS:          nodeTLS,
-		Options:      s.ProviderConfig,
-		GuardPrivate: s.ProjectID != "",
-
-		// The shared pool is the operator's own. A project row gets it
-		// only from a caller that knows it is the platform mail project.
-		AmbientCredentials: s.ProjectID == "",
 	}
 }
 

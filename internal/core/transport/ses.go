@@ -19,6 +19,7 @@ import (
 
 	"github.com/yousysadmin/mailyard/internal/core/safedial"
 	"github.com/yousysadmin/mailyard/internal/core/smtpclient"
+	ssmodel "github.com/yousysadmin/mailyard/internal/models/smtpserver"
 )
 
 // Amazon SES over its own API rather than its SMTP endpoint.
@@ -362,7 +363,7 @@ func sesDescriptor() Descriptor {
 		// SES rewrites Date and Message-ID and signs the result with its
 		// own key. Both are in our signed header set, so a signature
 		// applied here arrives broken - always, under every setting.
-		ReSigns: true,
+		ReSigns: ssmodel.ReSigns(ProviderSES),
 		Options: []OptionField{
 			{
 				Key: OptSESRegion, Label: "Region", Required: true,

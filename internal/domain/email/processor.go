@@ -371,7 +371,7 @@ func (p *Processor) Process(ctx context.Context, e *emailmodel.Email) queue.Outc
 			continue
 		}
 
-		spec := srv.Spec(nodeTLS)
+		spec := transport.SpecFor(srv, nodeTLS)
 		if p.AllowPrivateSMTP {
 			spec.GuardPrivate = false
 		}
