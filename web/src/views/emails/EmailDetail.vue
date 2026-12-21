@@ -29,7 +29,7 @@ const email = ref<Email | null>(null)
 const sentVia = ref<SentVia | null>(null)
 
 // Who was named and who only received. The server splits the envelope
-// back into the sender's lists; a response without it (an older
+// back into the sender's lists. A response without it (an older
 // server) falls back to the envelope under To, which is what that
 // server would have written on the wire.
 const addressing = ref<Addressing | null>(null)
