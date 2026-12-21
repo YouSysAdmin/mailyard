@@ -40,6 +40,7 @@ func TestReceivedMailSurvivesARestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSpool: %v", err)
 	}
+
 	m := receivedFixture(ids.New())
 	if err := s.PutReceived(m, []byte("Subject: bounce\r\n\r\nbody\r\n")); err != nil {
 		t.Fatalf("PutReceived: %v", err)
@@ -53,6 +54,7 @@ func TestReceivedMailSurvivesARestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
+
 	defer func() { _ = again.Close() }()
 
 	due, err := again.ReceivedDue(time.Now().UTC(), 10)
@@ -67,6 +69,7 @@ func TestReceivedMailSurvivesARestart(t *testing.T) {
 	if due[0].ClientIP != "198.51.100.7" || due[0].HELO != "mx.far.test" {
 		t.Errorf("the peer details did not survive: ip %q helo %q", due[0].ClientIP, due[0].HELO)
 	}
+
 	body, err := again.ReceivedBody(m.ID)
 	if err != nil || !strings.Contains(string(body), "bounce") {
 		t.Errorf("body did not survive: %q %v", body, err)
@@ -84,16 +87,19 @@ func TestTheOrphanSweepDoesNotEatReceivedMail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSpool: %v", err)
 	}
+
 	defer func() { _ = s.Close() }()
 
 	out := queued(ids.New())
 	if err := s.Put(out, []byte(rawBody)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+
 	in := receivedFixture(ids.New())
 	if err := s.PutReceived(in, []byte("Subject: kept\r\n\r\nbody\r\n")); err != nil {
 		t.Fatalf("PutReceived: %v", err)
 	}
+
 	orphan := filepath.Join(dir, "received", ids.New()+".eml")
 	if err := os.WriteFile(orphan, []byte("nobody will ever forward this"), 0o600); err != nil {
 		t.Fatalf("write orphan: %v", err)
@@ -136,6 +142,7 @@ func TestTheAcceptListCoversSubdomainsAndNothingElse(t *testing.T) {
 			t.Errorf("%s should be covered", addr)
 		}
 	}
+
 	for _, addr := range []string{
 		"user@evilexample.com", "user@example.com.evil.net",
 		"user@other.test", "user@nothing.test", "no-at-sign", "user@",
@@ -155,6 +162,7 @@ func TestTheAcceptListSurvivesARestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSpool: %v", err)
 	}
+
 	first := &acceptList{}
 	first.replace([]string{"in.example.com"}, "etag-1")
 	if err := first.store(s, []string{"in.example.com"}, "etag-1"); err != nil {
@@ -169,6 +177,7 @@ func TestTheAcceptListSurvivesARestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
+
 	defer func() { _ = again.Close() }()
 
 	second := &acceptList{}
@@ -196,6 +205,7 @@ func TestAnEmptyListIsAnAnswerNotAnAbsence(t *testing.T) {
 	if a.ready() {
 		t.Fatal("a node that has heard nothing must not claim to know")
 	}
+
 	a.replace(nil, "etag-empty")
 	if !a.ready() {
 		t.Error("an empty list is still an answer")
@@ -215,6 +225,7 @@ func testReceiveListener(t *testing.T, a *acceptList) (string, *Spool) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
+
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
 
@@ -226,15 +237,18 @@ func deliverTo(addr, from string, to []string, msg string) error {
 	if err != nil {
 		return err
 	}
+
 	defer func() { _ = c.Close() }()
 	if err := c.Mail(from); err != nil {
 		return err
 	}
+
 	for _, rcpt := range to {
 		if err := c.Rcpt(rcpt); err != nil {
 			return err
 		}
 	}
+
 	w, err := c.Data()
 	if err != nil {
 		return err
@@ -266,6 +280,7 @@ func TestAnAcceptedMessageIsSpooledWithWhatOnlyTheSessionKnew(t *testing.T) {
 	if err := deliverTo(addr, "", []string{"bounces@in.example.com"}, inboundFixture); err != nil {
 		t.Fatalf("deliver: %v", err)
 	}
+
 	due, err := spool.ReceivedDue(time.Now().UTC().Add(time.Minute), 10)
 	if err != nil {
 		t.Fatalf("ReceivedDue: %v", err)
@@ -274,6 +289,7 @@ func TestAnAcceptedMessageIsSpooledWithWhatOnlyTheSessionKnew(t *testing.T) {
 	if len(due) != 1 {
 		t.Fatalf("spooled %d messages, want 1", len(due))
 	}
+
 	m := due[0]
 	if m.EnvelopeFrom != "" {
 		t.Errorf("envelope from = %q, want empty - a null return path is what a bounce carries", m.EnvelopeFrom)
@@ -286,6 +302,7 @@ func TestAnAcceptedMessageIsSpooledWithWhatOnlyTheSessionKnew(t *testing.T) {
 	if m.ClientIP == "" {
 		t.Error("the connecting address was not recorded - the platform computes SPF from it")
 	}
+
 	body, err := spool.ReceivedBody(m.ID)
 	if err != nil || !strings.Contains(string(body), "Undelivered") {
 		t.Errorf("body = %q, err %v", body, err)
@@ -302,6 +319,7 @@ func TestRCPTIsTemporarilyRefusedBeforeTheListArrives(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "451") {
 		t.Fatalf("want a 451, got %v", err)
 	}
+
 	due, _ := spool.ReceivedDue(time.Now().UTC().Add(time.Minute), 10)
 	if len(due) != 0 {
 		t.Errorf("spooled %d messages after refusing the recipient", len(due))
@@ -331,6 +349,7 @@ func TestASecondDomainInOneTransactionIsDeferred(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
+
 	defer func() { _ = c.Close() }()
 
 	if err := c.Mail("s@far.test"); err != nil {
@@ -349,6 +368,7 @@ func TestASecondDomainInOneTransactionIsDeferred(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "452") {
 		t.Fatalf("second domain: want a 452, got %v", err)
 	}
+
 	w, err := c.Data()
 	if err != nil {
 		t.Fatalf("DATA: %v", err)
@@ -370,6 +390,7 @@ func TestASecondDomainInOneTransactionIsDeferred(t *testing.T) {
 	if err := c.Rcpt("bob@b.example"); err != nil {
 		t.Fatalf("RCPT after reset: %v", err)
 	}
+
 	_ = c.Reset()
 
 	due, err := spool.ReceivedDue(time.Now().UTC().Add(time.Minute), 10)
@@ -436,8 +457,10 @@ func TestForwardBackoffGrowsAndIsCapped(t *testing.T) {
 		if d > 10*time.Minute {
 			t.Fatalf("backoff exceeded the ceiling at attempt %d: %s", attempts, d)
 		}
+
 		prev = d
 	}
+
 	if prev != 10*time.Minute {
 		t.Errorf("backoff never reached the ceiling, stopped at %s", prev)
 	}

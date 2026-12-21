@@ -853,6 +853,7 @@ type EmailStore interface {
 	// partition. The tracking handler has already read the row.
 	MarkOpened(ctx context.Context, id string, createdAt, at time.Time) (first bool, opens int64, err error)
 	MarkClicked(ctx context.Context, id string, createdAt, at time.Time) (clicks int64, err error)
+
 	// CountByStatus tallies the log, over a created_at window when
 	// either bound is given.
 	CountByStatus(ctx context.Context, projID string, from, to *time.Time) (map[string]int, error)
@@ -1050,6 +1051,7 @@ type SubscriberListStore interface {
 
 	// RemoveMember reports whether the subscriber was on the list.
 	RemoveMember(ctx context.Context, projID, listID, subscriberID string) (bool, error)
+
 	// ListMembers carries each member's per-list opt-out, when there
 	// is one, so a list page can show who asked to be left alone.
 	ListMembers(ctx context.Context, projID, listID string, limit, offset int) ([]*subscriberlist.Member, error)
@@ -1146,6 +1148,7 @@ type CampaignStore interface {
 	IncrementLinkClicks(ctx context.Context, id string) error
 	InsertTrackingEvent(ctx context.Context, ev *campaign.TrackingEvent) error
 	EngagementStats(ctx context.Context, campaignID string) (opened, clicked, unsubscribed int, err error)
+
 	// EventSeries counts one kind of tracking event per day, over a
 	// window when either bound is given.
 	EventSeries(ctx context.Context, campaignID, eventType string, from, to *time.Time) ([]campaign.DayCount, error)

@@ -81,6 +81,7 @@ func (a *Agent) selfSignedMX() (tls.Certificate, error) {
 				return pair, nil
 			}
 		}
+
 		// Unparseable, expiring, or not a pair. Generating a new one is
 		// the only outcome that leaves the listener able to offer TLS,
 		// and there is nothing here worth preserving - a self-signed

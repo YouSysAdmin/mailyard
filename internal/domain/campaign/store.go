@@ -1001,6 +1001,7 @@ func (s *Store) TrackedLinkURLs(ctx context.Context, projID string, hashes []str
 	if err != nil {
 		return nil, err
 	}
+
 	defer func() { _ = rows.Close() }()
 
 	for rows.Next() {

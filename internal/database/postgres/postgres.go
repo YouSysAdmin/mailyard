@@ -35,7 +35,6 @@ type Postgres struct {
 // driver's own defaults: no cap on open connections and 2 idle -
 // which is what every field's 0 means individually too.
 type Pool struct {
-
 	// MaxOpen caps concurrently open connections.
 	MaxOpen int
 

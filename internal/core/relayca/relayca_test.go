@@ -28,6 +28,7 @@ func newCA(t *testing.T) *CA {
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
+
 	ca, err := Load(certPEM, keyPEM)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -44,6 +45,7 @@ func makeCSR(t *testing.T, cn string, dnsNames []string) (csrPEM string, key *ec
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
+
 	tmpl := &x509.CertificateRequest{
 		Subject:  pkix.Name{CommonName: cn},
 		DNSNames: dnsNames,
@@ -71,6 +73,7 @@ func TestGenerateAndLoadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
+
 	ca, err := Load(certPEM, keyPEM)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -120,6 +123,7 @@ func TestTheNamesInTheRequestAreIgnored(t *testing.T) {
 	if len(leaf.DNSNames) != 1 || leaf.DNSNames[0] != "node1.example.com" {
 		t.Fatalf("issued certificate carries %v - the request chose its own names", leaf.DNSNames)
 	}
+
 	for _, bad := range []string{"node2.example.com", "mail.example.com", "*.example.com"} {
 		if leaf.VerifyHostname(bad) == nil {
 			t.Errorf("the issued certificate is valid for %q", bad)
@@ -175,6 +179,7 @@ func TestRolesGetTheirOwnKeyUsage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignRequest node: %v", err)
 	}
+
 	node := parseLeaf(t, nodePEM)
 	if !hasEKU(node, x509.ExtKeyUsageServerAuth) {
 		t.Error("a node certificate cannot do server auth")
@@ -189,6 +194,7 @@ func TestRolesGetTheirOwnKeyUsage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignRequest client: %v", err)
 	}
+
 	client := parseLeaf(t, clientPEM)
 	if !hasEKU(client, x509.ExtKeyUsageClientAuth) {
 		t.Error("a client certificate cannot do client auth")
@@ -232,6 +238,7 @@ func TestAnAddressBecomesAnIPSAN(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignRequest: %v", err)
 	}
+
 	leaf := parseLeaf(t, certPEM)
 	if len(leaf.IPAddresses) != 1 || leaf.IPAddresses[0].String() != "203.0.113.10" {
 		t.Errorf("IP SANs are %v", leaf.IPAddresses)
@@ -251,6 +258,7 @@ func TestALeafExpiresLongBeforeTheAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignRequest: %v", err)
 	}
+
 	leaf := parseLeaf(t, certPEM)
 	if leaf.NotAfter.After(ca.NotAfter()) {
 		t.Error("a leaf outlives the authority that signed it")
@@ -272,6 +280,7 @@ func TestAWorkerAndANodeCompleteAMutualHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IssuePair node: %v", err)
 	}
+
 	clientCert, clientKey, err := ca.IssuePair(RoleClient, "mailyard-worker", nil, now)
 	if err != nil {
 		t.Fatalf("IssuePair client: %v", err)
@@ -281,10 +290,12 @@ func TestAWorkerAndANodeCompleteAMutualHandshake(t *testing.T) {
 	if !pool.AppendCertsFromPEM([]byte(ca.CertPEM())) {
 		t.Fatal("the ca certificate did not load into a pool")
 	}
+
 	serverPair, err := tls.X509KeyPair([]byte(nodeCert), []byte(nodeKey))
 	if err != nil {
 		t.Fatalf("node keypair: %v", err)
 	}
+
 	clientPair, err := tls.X509KeyPair([]byte(clientCert), []byte(clientKey))
 	if err != nil {
 		t.Fatalf("client keypair: %v", err)
@@ -317,6 +328,7 @@ func TestANodeRefusesAConnectionWithNoClientCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IssuePair: %v", err)
 	}
+
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM([]byte(ca.CertPEM()))
 	serverPair, _ := tls.X509KeyPair([]byte(nodeCert), []byte(nodeKey))
@@ -345,6 +357,7 @@ func TestANodeRefusesACertificateFromAnotherAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IssuePair: %v", err)
 	}
+
 	intruderCert, intruderKey, err := theirs.IssuePair(RoleClient, "mailyard-worker", nil, time.Now())
 	if err != nil {
 		t.Fatalf("IssuePair intruder: %v", err)
@@ -387,6 +400,7 @@ func handshake(t *testing.T, serverCfg, clientCfg *tls.Config) error {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
+
 	defer func() { _ = ln.Close() }()
 
 	serverErr := make(chan error, 1)
@@ -397,6 +411,7 @@ func handshake(t *testing.T, serverCfg, clientCfg *tls.Config) error {
 
 			return
 		}
+
 		defer func() { _ = conn.Close() }()
 		tconn := tls.Server(conn, serverCfg)
 		if herr := tconn.Handshake(); herr != nil {
@@ -404,6 +419,7 @@ func handshake(t *testing.T, serverCfg, clientCfg *tls.Config) error {
 
 			return
 		}
+
 		_, _ = io.WriteString(tconn, "ok")
 		serverErr <- nil
 	}()
@@ -412,6 +428,7 @@ func handshake(t *testing.T, serverCfg, clientCfg *tls.Config) error {
 	if err != nil {
 		return errors.Join(err, <-serverErr)
 	}
+
 	defer func() { _ = conn.Close() }()
 
 	buf := make([]byte, 2)

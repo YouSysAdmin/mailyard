@@ -98,6 +98,7 @@ func (d *Deliverer) Start(ctx context.Context) {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
+
 	tick := time.Tick(interval)
 
 	for {
@@ -121,6 +122,7 @@ func (d *Deliverer) pass(ctx context.Context) {
 	if concurrency < 1 {
 		concurrency = 4
 	}
+
 	due, err := d.Spool.Due(time.Now(), concurrency*4)
 	if err != nil {
 		d.Log.Error("relay node: could not read the queue", "err", err)
@@ -134,6 +136,7 @@ func (d *Deliverer) pass(ctx context.Context) {
 		if !d.claim(m.ID) {
 			continue
 		}
+
 		wg.Add(1)
 		sem <- struct{}{}
 		safego.Go(d.Log, "relay node: deliver", func() {
@@ -145,6 +148,7 @@ func (d *Deliverer) pass(ctx context.Context) {
 			d.attempt(ctx, m)
 		})
 	}
+
 	wg.Wait()
 }
 
@@ -155,6 +159,7 @@ func (d *Deliverer) claim(id string) bool {
 	if d.inFlight[id] {
 		return false
 	}
+
 	d.inFlight[id] = true
 
 	return true
@@ -198,6 +203,7 @@ func (d *Deliverer) attempt(ctx context.Context, m *Message) {
 
 			return
 		}
+
 		d.defer_(m, err.Error())
 
 		return
@@ -212,6 +218,7 @@ func (d *Deliverer) attempt(ctx context.Context, m *Message) {
 	if network == "" {
 		network = "tcp4"
 	}
+
 	cfg := smtpclient.DirectConfig{
 		HELO:         d.HELO,
 		Port:         d.SMTPPort,
@@ -244,6 +251,7 @@ func (d *Deliverer) attempt(ctx context.Context, m *Message) {
 
 			return
 		}
+
 		d.defer_(m, err.Error())
 
 		return
@@ -267,6 +275,7 @@ func (d *Deliverer) attempt(ctx context.Context, m *Message) {
 			})
 			continue
 		}
+
 		retry = append(retry, rcpt)
 	}
 
@@ -372,6 +381,7 @@ func (d *Deliverer) report(ctx context.Context, o Outcome) {
 
 		return
 	}
+
 	d.Report(ctx, o)
 }
 

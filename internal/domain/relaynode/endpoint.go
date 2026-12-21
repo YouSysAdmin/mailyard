@@ -39,20 +39,25 @@ const tokenBytes = 32
 
 type registerOutput struct {
 	NodeID string `json:"node_id"`
+
 	// Token is shown ONCE. Everything after enrolment presents this.
 	Token string `json:"token"`
+
 	// Certificate is the signed leaf, CA is the bundle to verify
 	// inbound workers against.
 	Certificate string `json:"certificate"`
 	CA          string `json:"ca"`
+
 	// ClientName is the SAN a node must require of inbound peers.
 	// Without narrowing to it, any certificate this authority signed -
 	// including another NODE's - would be admitted.
 	ClientName string `json:"client_name"`
+
 	// Status is enabled or pending. A node that is pending should keep
 	// heartbeating and say so in its own logs, because from the
 	// outside it simply never receives mail.
 	Status string `json:"status"`
+
 	// StaleAfterSeconds tells the node how often it must report. It
 	// comes from us so the window cannot drift between the two sides.
 	StaleAfterSeconds int `json:"stale_after_seconds"`
@@ -116,6 +121,7 @@ func (h *Handler) Register(c fiber.Ctx) error {
 	if taken {
 		return response.Conflict(c, "a relay node is already enrolled as "+host)
 	}
+
 	port := in.Port
 	if port == 0 {
 		port = defaultNodePort
@@ -217,11 +223,13 @@ func (h *Handler) Register(c fiber.Ctx) error {
 			return response.BadRequest(c,
 				"server group "+in.ServerGroup+" does not exist in this project")
 		}
+
 		base.GroupID = group.ID
 		if err := h.Runtime.Store.SMTPServer.Put(c.Context(), &base); err != nil {
 			return response.Internal(c, err)
 		}
 	}
+
 	srv := &base
 
 	now := time.Now().UTC()
@@ -268,6 +276,7 @@ type heartbeatOutput struct {
 	// simply having no traffic.
 	Status            string `json:"status"`
 	StaleAfterSeconds int    `json:"stale_after_seconds"`
+
 	// RenewAfter is when the node should present a fresh CSR.
 	RenewAfter string `json:"renew_after,omitempty"`
 
@@ -276,6 +285,7 @@ type heartbeatOutput struct {
 	// whether the list below arrived - see inboundDomains for why the
 	// difference matters when the list is empty.
 	InboundDomainsETag string `json:"inbound_domains_etag,omitempty"`
+
 	// InboundDomains is present only when the node's etag differs.
 	// Omitted when it matches, which is nearly every beat.
 	InboundDomains []string `json:"inbound_domains,omitempty"`
@@ -372,6 +382,7 @@ func (h *Handler) Renew(c fiber.Ctx) error {
 
 		return response.Internal(c, err)
 	}
+
 	h.log().Info("relay node certificate renewed", "node_id", node.ID, "host", srv.Host)
 
 	return response.Success(c, renewOutput{
@@ -496,6 +507,7 @@ func (h *Handler) enrolmentScope(c fiber.Ctx, token string) (string, error, bool
 			return projID, nil, true
 		}
 	}
+
 	h.log().Warn("relay node: enrolment refused", "client_ip", clientip.From(c))
 
 	return "", response.Unauthorized(c, "enrolment token is not valid"), false
@@ -508,6 +520,7 @@ func (h *Handler) projectForKey(c fiber.Ctx, token string) (string, bool) {
 
 		return "", false
 	}
+
 	now := time.Now().UTC()
 	// relay:write, apart from smtp, because a machine holding it
 	// receives the CONTENT of the project's outbound mail. A sandbox key

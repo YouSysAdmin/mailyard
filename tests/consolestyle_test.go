@@ -618,6 +618,7 @@ func TestNoComponentStylesAnotherOnesInsides(t *testing.T) {
 		for c := range f.markup {
 			reachable[c] = true
 		}
+
 		for _, name := range f.imported {
 			child, ok := byName[name]
 			if !ok {

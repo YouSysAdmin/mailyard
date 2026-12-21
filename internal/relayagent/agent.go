@@ -40,6 +40,7 @@ type Config struct {
 	ControlURL  string
 	EnrollToken string
 	ServerGroup string
+
 	// Domains is this node's scope - see env.RelayNodeConfig.Domains.
 	// Sent at enrolment and, when the node also receives, applied to
 	// RCPT TO on top of the platform's accept list.
@@ -55,6 +56,7 @@ type Config struct {
 	AllowPrivateMX      bool
 	MaxMessageSize      int64
 	Version             string
+
 	// InboundEnabled says this node also runs an MX. Reported on the
 	// heartbeat so the console can tell a node that receives from one
 	// that does not - an empty forward queue means nothing on its own.
@@ -214,6 +216,7 @@ func (a *Agent) enrol(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
 	port := portOf(a.cfg.Addr)
 
 	res, err := a.ctrl.Register(ctx, a.cfg.EnrollToken, csrPEM, a.cfg.Hostname, port,
@@ -298,6 +301,7 @@ func (a *Agent) buildTLS() error {
 	if err != nil {
 		return fmt.Errorf("node certificate and key do not form a pair: %w", err)
 	}
+
 	pool, err := PeerPool(ca)
 	if err != nil {
 		return err
@@ -396,6 +400,7 @@ func (a *Agent) flushOutcomes(ctx context.Context) {
 		if uerr := json.Unmarshal(b, &o); uerr != nil {
 			continue
 		}
+
 		outcomes = append(outcomes, o)
 	}
 
@@ -426,6 +431,7 @@ func (a *Agent) flushOutcomes(ctx context.Context) {
 
 		return
 	}
+
 	a.log.Info("relay node: reported outcomes", "count", len(outcomes))
 }
 
@@ -493,6 +499,7 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 	if interval <= 0 {
 		interval = 2 * time.Minute
 	}
+
 	tick := time.Tick(interval)
 
 	lastStatus := ""
@@ -535,6 +542,7 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 
 				return
 			}
+
 			a.log.Warn("relay node: heartbeat failed, will retry", "err", err)
 		}
 
@@ -616,6 +624,7 @@ func (a *Agent) sweepLoop(ctx context.Context) {
 				a.log.Warn("relay node: certificate renewal failed", "err", err)
 			}
 		}
+
 		select {
 		case <-ctx.Done():
 			return
@@ -656,6 +665,7 @@ func (a *Agent) checkOutboundSMTP(ctx context.Context) {
 
 		return
 	}
+
 	_ = conn.Close()
 
 	a.log.Info("relay node: outbound port 25 is open")
@@ -720,6 +730,7 @@ func publicAddress(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+
 	defer func() { _ = conn.Close() }()
 
 	host, _, err := net.SplitHostPort(conn.LocalAddr().String())

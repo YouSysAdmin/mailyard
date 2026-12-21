@@ -335,6 +335,7 @@ func (m *Maintainer) dropOne(ctx context.Context, name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+
 	defer func() { _ = tx.Rollback() }()
 
 	// Bounded, so the sweep never parks behind somebody's long

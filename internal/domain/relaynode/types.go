@@ -19,16 +19,20 @@ import nodemodel "github.com/yousysadmin/mailyard/internal/models/relaynode"
 type registerInput struct {
 	// Token is the shared enrolment secret from relay_nodes config.
 	Token string `json:"token" validate:"required"`
+
 	// CSR is the node's certificate request. It carries the public
 	// half of a key the node generated and never sends.
 	CSR string `json:"csr" validate:"required,max=16384"`
+
 	// Hostname is the name workers will dial. May be an address.
 	Hostname string `json:"hostname" validate:"required" normalize:"trim,lower"`
 	Port     int    `json:"port"`
 	Name     string `json:"name" validate:"omitempty,max=100" normalize:"trim"`
 	Version  string `json:"version" validate:"omitempty,max=64" normalize:"trim"`
+
 	// Mode is listen or pull - see relaynode.Node.Mode. Empty is listen.
 	Mode string `json:"mode" validate:"omitempty,oneof=listen pull" normalize:"trim,lower"`
+
 	// ServerGroup is the slug of the group a PROJECT node joins.
 	// Empty means the project's default group.
 	ServerGroup string `json:"server_group" normalize:"trim,lower"`
@@ -52,6 +56,7 @@ type heartbeatInput struct {
 	NodeID  string `json:"node_id" validate:"required,uuid" normalize:"trim,lower"`
 	Token   string `json:"token" validate:"required"`
 	Version string `json:"version" validate:"omitempty,max=64" normalize:"trim"`
+
 	// InboundDomainsETag is the fingerprint of the accept list this
 	// node already holds. Sending it back is what keeps the list off
 	// the wire on the heartbeats where nothing changed, which is
@@ -60,9 +65,11 @@ type heartbeatInput struct {
 	// Empty means "I have nothing", so a node that has never asked
 	// gets the list on its first beat.
 	InboundDomainsETag string `json:"inbound_domains_etag" validate:"omitempty,max=128" normalize:"trim"`
+
 	// Mode, reported on every beat so a node reconfigured from listen
 	// to pull is assigned to rather than dialled from the next message.
 	Mode string `json:"mode" validate:"omitempty,oneof=listen pull" normalize:"trim,lower"`
+
 	// What the node reports about its receiving half. A CLAIM, unlike
 	// the address we saw it connect from - see relaynode.Beat.
 	InboundEnabled bool `json:"inbound_enabled"`
@@ -72,16 +79,19 @@ type heartbeatInput struct {
 type inboundInput struct {
 	NodeID string `json:"node_id" validate:"required,uuid" normalize:"trim,lower"`
 	Token  string `json:"token" validate:"required"`
+
 	// EnvelopeFrom may legitimately be empty: a null return path is
 	// exactly what a bounce report carries, and bounces are the
 	// reason this endpoint exists.
 	EnvelopeFrom string   `json:"envelope_from" normalize:"trim,lower"`
 	EnvelopeTo   []string `json:"envelope_to" validate:"required,min=1"`
+
 	// ClientIP and HELO are what the NODE saw. They cannot be
 	// recovered from the bytes, and SPF is computed from them - see
 	// Inbound for what that means about trusting a node.
 	ClientIP string `json:"client_ip" validate:"omitempty,ip" normalize:"trim"`
 	HELO     string `json:"helo" validate:"omitempty,max=253" normalize:"trim"`
+
 	// RawB64 is the message exactly as the node received it. Base64
 	// because this rides the same JSON control channel as everything
 	// else a node says, and a second transport for one endpoint would
@@ -107,9 +117,11 @@ type reportOutcome struct {
 	EmailID   string `json:"email_id" validate:"omitempty,max=64"`
 	Recipient string `json:"recipient" validate:"omitempty,max=320"`
 	Delivered bool   `json:"delivered"`
+
 	// Permanent distinguishes a refusal from having run out of time.
 	// Both are final, only one is the address's fault.
 	Permanent bool `json:"permanent"`
+
 	// Reason is what the destination said, clamped by the handler
 	// rather than refused: refusing the report would leave the node
 	// retrying it forever.
@@ -126,10 +138,12 @@ type reportOutcome struct {
 type claimInput struct {
 	NodeID string `json:"node_id" validate:"required,uuid" normalize:"trim,lower"`
 	Token  string `json:"token" validate:"required"`
+
 	// Max bounds the batch, WaitSeconds how long to park the request
 	// when nothing is assigned yet. Both are capped by the platform.
 	Max         int `json:"max" validate:"omitempty,min=1,max=100"`
 	WaitSeconds int `json:"wait_seconds" validate:"omitempty,min=0,max=120"`
+
 	// Holding lists the messages the node still has in its spool. The
 	// platform pushes their expiry out, so a node that is alive keeps
 	// its assignments and one that is not loses them to the next
@@ -142,6 +156,7 @@ type claimedMessage struct {
 	ID           string   `json:"id"`
 	EnvelopeFrom string   `json:"envelope_from"`
 	Recipients   []string `json:"recipients"`
+
 	// RawB64 is the finished message - signed, headers set - which the
 	// node transmits byte for byte.
 	RawB64 string `json:"raw_base64"`

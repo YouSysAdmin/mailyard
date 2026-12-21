@@ -61,6 +61,7 @@ func TestACapabilityURLNeverReachesTheLog(t *testing.T) {
 			if err != nil {
 				t.Fatalf("request: %v", err)
 			}
+
 			_ = res.Body.Close()
 
 			got := buf.String()
@@ -85,6 +86,7 @@ func TestAnOrdinaryPathStillLogsItsQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request: %v", err)
 	}
+
 	_ = res.Body.Close()
 
 	if got := buf.String(); !strings.Contains(got, "q=hello") {
@@ -102,6 +104,7 @@ func TestARedactedPathStillLogsItsStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request: %v", err)
 	}
+
 	_ = res.Body.Close()
 
 	got := buf.String()

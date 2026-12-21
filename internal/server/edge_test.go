@@ -104,6 +104,7 @@ func get(t *testing.T, addr net.Addr, path string) (status int, ttfb time.Durati
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
+
 	defer func() { _ = conn.Close() }()
 
 	if err := conn.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
@@ -120,6 +121,7 @@ func get(t *testing.T, addr net.Addr, path string) (status int, ttfb time.Durati
 	if err != nil {
 		t.Fatalf("read status line: %v", err)
 	}
+
 	ttfb = time.Since(start)
 
 	if _, err := fmt.Sscanf(line, "HTTP/1.1 %d", &status); err != nil {

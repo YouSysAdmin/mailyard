@@ -676,6 +676,7 @@ func (r *Runner) applyTracking(ctx context.Context, c *cmodel.Campaign, m *cmode
 	if !c.UnsubscribeDisabled {
 		system.Unsubscribe = r.Tracking.UnsubscribeURL(m.ID)
 	}
+
 	req.Subject = tracking.SubstituteSystemLinks(req.Subject, system)
 	req.HTML = tracking.SubstituteSystemLinks(req.HTML, system)
 	req.Text = tracking.SubstituteSystemLinks(req.Text, system)

@@ -31,6 +31,7 @@ func testSpool(t *testing.T) *Spool {
 	if err != nil {
 		t.Fatalf("OpenSpool: %v", err)
 	}
+
 	t.Cleanup(func() { _ = s.Close() })
 
 	return s
@@ -60,6 +61,7 @@ func TestTheQueueSurvivesARestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSpool: %v", err)
 	}
+
 	m := queued(ids.New())
 	m.Attempts = 3
 	m.NextAttempt = time.Now().Add(-time.Minute)
@@ -75,6 +77,7 @@ func TestTheQueueSurvivesARestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
+
 	defer func() { _ = again.Close() }()
 
 	due, err := again.Due(time.Now(), 0)
@@ -89,6 +92,7 @@ func TestTheQueueSurvivesARestart(t *testing.T) {
 	if due[0].Attempts != 3 || due[0].EmailID != "e-1" {
 		t.Errorf("the retry state did not survive: %+v", due[0])
 	}
+
 	body, err := again.Body(due[0].ID)
 	if err != nil || string(body) != rawBody {
 		t.Errorf("the message bytes did not survive: %v", err)
@@ -102,6 +106,7 @@ func TestAMessageNotYetDueIsNotReturned(t *testing.T) {
 	if err := s.Put(m, []byte(rawBody)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+
 	due, err := s.Due(time.Now(), 0)
 	if err != nil {
 		t.Fatalf("Due: %v", err)
@@ -126,10 +131,12 @@ func TestTheBacklogDrainsOldestFirst(t *testing.T) {
 			t.Fatalf("Put: %v", err)
 		}
 	}
+
 	due, err := s.Due(time.Now(), 0)
 	if err != nil {
 		t.Fatalf("Due: %v", err)
 	}
+
 	for i := 1; i < len(due); i++ {
 		if due[i].AcceptedAt.Before(due[i-1].AcceptedAt) {
 			t.Fatalf("queue came back out of order: %v", due)
@@ -146,12 +153,14 @@ func TestOrphanedBodiesAreSweptUp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSpool: %v", err)
 	}
+
 	defer func() { _ = s.Close() }()
 
 	live := queued(ids.New())
 	if err := s.Put(live, []byte(rawBody)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+
 	orphan := filepath.Join(dir, "data", ids.New()+".eml")
 	if err := os.WriteFile(orphan, []byte("nobody will ever send this"), 0o600); err != nil {
 		t.Fatalf("write orphan: %v", err)
@@ -183,6 +192,7 @@ func TestASecondAgentCannotOpenTheSameSpool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSpool: %v", err)
 	}
+
 	defer func() { _ = first.Close() }()
 
 	done := make(chan error, 1)
@@ -191,6 +201,7 @@ func TestASecondAgentCannotOpenTheSameSpool(t *testing.T) {
 		if err == nil {
 			_ = s.Close()
 		}
+
 		done <- err
 	}()
 	select {
@@ -237,6 +248,7 @@ func (s staticResolver) LookupMX(_ context.Context, _ string) ([]*net.MX, error)
 		if h != "." {
 			h += "."
 		}
+
 		out = append(out, &net.MX{Host: h, Pref: uint16(10 + i)})
 	}
 
@@ -276,6 +288,7 @@ func TestADeliveredMessageLeavesTheQueue(t *testing.T) {
 	if err := s.Put(m, []byte(rawBody)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+
 	send := &fakeSender{res: &smtpclient.DirectResult{
 		Host: "mx.example.org", TLS: smtpclient.TLSVerified,
 		Accepted: []string{"user@example.org"}, Rejected: map[string]error{},
@@ -333,6 +346,7 @@ func TestATransientFailureKeepsTheMessage(t *testing.T) {
 	if err := s.Put(m, []byte(rawBody)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+
 	send := &fakeSender{err: errors.New("connection refused")}
 	d, outcomes := testDeliverer(t, s, send)
 	d.pass(t.Context())
@@ -368,6 +382,7 @@ func TestOnlyDeferredRecipientsAreRetried(t *testing.T) {
 	if err := s.Put(m, []byte(rawBody)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+
 	send := &fakeSender{res: &smtpclient.DirectResult{
 		Host:     "mx.example.org",
 		Accepted: []string{"good@example.org"},
@@ -391,6 +406,7 @@ func TestOnlyDeferredRecipientsAreRetried(t *testing.T) {
 	if len(left[0].Recipients) != 1 || left[0].Recipients[0] != "busy@example.org" {
 		t.Fatalf("retry set is %v - a delivered or refused recipient would be sent to twice", left[0].Recipients)
 	}
+
 	var delivered, refused int
 	for _, o := range *outcomes {
 		if o.Delivered {
@@ -399,6 +415,7 @@ func TestOnlyDeferredRecipientsAreRetried(t *testing.T) {
 			refused++
 		}
 	}
+
 	if delivered != 1 || refused != 1 {
 		t.Errorf("outcomes: %+v", *outcomes)
 	}
@@ -412,6 +429,7 @@ func TestAPermanentRefusalIsFinal(t *testing.T) {
 	if err := s.Put(m, []byte(rawBody)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+
 	send := &fakeSender{err: &smtpclient.SendError{
 		Code: 550, Msg: "we do not accept your mail", Err: errors.New("550"),
 	}}
@@ -438,6 +456,7 @@ func TestExpiryIsFinalButNotPermanent(t *testing.T) {
 	if err := s.Put(m, []byte(rawBody)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+
 	send := &fakeSender{err: errors.New("connection refused")}
 	d, outcomes := testDeliverer(t, s, send)
 	d.pass(t.Context())
@@ -471,6 +490,7 @@ func TestANullMXDomainIsGivenUpImmediately(t *testing.T) {
 	if err := s.Put(m, []byte(rawBody)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+
 	send := &fakeSender{}
 	d, outcomes := testDeliverer(t, s, send)
 	d.Lookup = mx.New(mx.Config{Resolver: staticResolver{hosts: []string{"."}}})
@@ -498,6 +518,7 @@ func TestOnePassCannotOverlapAnother(t *testing.T) {
 	if err := s.Put(m, []byte(rawBody)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+
 	send := &fakeSender{res: &smtpclient.DirectResult{
 		Host: "mx.example.org", Accepted: []string{"user@example.org"}, Rejected: map[string]error{},
 	}}
@@ -506,10 +527,12 @@ func TestOnePassCannotOverlapAnother(t *testing.T) {
 	if !d.claim(m.ID) {
 		t.Fatal("could not claim a free message")
 	}
+
 	d.pass(t.Context())
 	if send.calls != 0 {
 		t.Error("a message already in flight was attempted again")
 	}
+
 	d.release(m.ID)
 
 	d.pass(t.Context())
@@ -535,8 +558,10 @@ func TestBackoffGrowsAndIsCapped(t *testing.T) {
 		if d > 4*time.Hour {
 			t.Fatalf("attempt %d exceeded the ceiling: %v", attempt, d)
 		}
+
 		prev = d
 	}
+
 	if backoff(12) != 4*time.Hour {
 		t.Errorf("a long-failing message is not at the ceiling: %v", backoff(12))
 	}
@@ -569,6 +594,7 @@ func TestAnOutcomeWithNoIDIsNotReported(t *testing.T) {
 	if err := s.Put(m, []byte(rawBody)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+
 	send := &fakeSender{res: &smtpclient.DirectResult{
 		Host: "mx.example.org", Accepted: []string{"user@example.org"}, Rejected: map[string]error{},
 	}}

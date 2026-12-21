@@ -33,6 +33,7 @@ type Authority struct {
 	Store      CertStore
 	CommonName string
 	ClientCN   string
+
 	// Log carries the one thing here worth saying out loud: a
 	// certificate that was issued and not recorded.
 	Log          *slog.Logger
@@ -91,6 +92,7 @@ func (a *Authority) CA(ctx context.Context) (*relayca.CA, error) {
 		if err != nil {
 			return nil, fmt.Errorf("load relay ca: %w", err)
 		}
+
 		a.cached = ca
 
 		return ca, nil
@@ -106,10 +108,12 @@ func (a *Authority) CA(ctx context.Context) (*relayca.CA, error) {
 	}); err != nil {
 		return nil, fmt.Errorf("store relay ca: %w", err)
 	}
+
 	ca, err := relayca.Load(certPEM, keyPEM)
 	if err != nil {
 		return nil, err
 	}
+
 	a.cached = ca
 
 	return ca, nil
@@ -156,6 +160,7 @@ func (a *Authority) Client(ctx context.Context) (*ClientPair, error) {
 	}); err != nil {
 		return nil, fmt.Errorf("store relay client certificate: %w", err)
 	}
+
 	pair := &ClientPair{CertPEM: certPEM, KeyPEM: keyPEM, CAPEM: ca.CertPEM()}
 	a.cachedClient = pair
 
@@ -188,11 +193,13 @@ func (a *Authority) Reset(ctx context.Context) (nodeCertificates int, err error)
 	if err != nil {
 		return 0, fmt.Errorf("list issued node certificates: %w", err)
 	}
+
 	for _, rec := range issued {
 		if derr := a.Store.Delete(ctx, certmodel.ScopeRelayNode, rec.Name); derr != nil {
 			return 0, fmt.Errorf("delete issued node certificate: %w", derr)
 		}
 	}
+
 	// The client pair before the authority: interrupted between the
 	// two, a missing authority is minted again on next use, where a
 	// client pair signed by a dead one is kept until it expires.
@@ -230,6 +237,7 @@ func (a *Authority) SignNode(ctx context.Context, nodeID, csrPEM, cn string, hos
 	if err != nil {
 		return "", "", err
 	}
+
 	certPEM, err = ca.SignRequest(csrPEM, relayca.RoleNode, cn, hosts, time.Now())
 	if err != nil {
 		return "", "", err

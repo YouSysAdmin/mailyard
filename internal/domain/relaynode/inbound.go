@@ -55,9 +55,11 @@ const (
 
 type inboundOutput struct {
 	Status string `json:"status"`
+
 	// ID is the stored inbound row, for the node's log. Present on
 	// accepted and duplicate.
 	ID string `json:"id,omitempty"`
+
 	// Reason is why a refusal was final, so the node can log
 	// something a person can act on rather than "refused".
 	Reason string `json:"reason,omitempty"`
@@ -111,10 +113,12 @@ func (h *Handler) Inbound(c fiber.Ctx) error {
 	if len(in.EnvelopeTo) > maxInboundRecipients {
 		return response.BadRequest(c, "too many recipients in one message")
 	}
+
 	raw, derr := base64.StdEncoding.DecodeString(in.RawB64)
 	if derr != nil {
 		return response.BadRequest(c, "raw_b64 is not valid base64")
 	}
+
 	limit := h.Runtime.Config.Inbound.MaxMessageSize
 	if limit > 0 && int64(len(raw)) > limit {
 		// A hard refusal, not a retry: the message will be exactly as
@@ -229,6 +233,7 @@ func (h *Handler) resolveRecipients(ctx context.Context, in []string, owner stri
 		if parsed, err := mail.ParseAddress(addr); err == nil {
 			addr = strings.ToLower(parsed.Address)
 		}
+
 		found, err := h.Ingest.ResolveDomain(ctx, addr)
 		if err != nil {
 			return nil, nil, err
@@ -255,6 +260,7 @@ func (h *Handler) resolveRecipients(ctx context.Context, in []string, owner stri
 		if found.ID != d.ID {
 			continue
 		}
+
 		out = append(out, addr)
 	}
 
@@ -280,6 +286,7 @@ func (h *Handler) inboundDomains(ctx context.Context, projID string) ([]string, 
 	if e, ok := h.domainCache[projID]; ok && time.Since(e.at) < inboundDomainsTTL {
 		return e.names, e.etag, nil
 	}
+
 	var (
 		names []string
 		err   error
@@ -293,11 +300,13 @@ func (h *Handler) inboundDomains(ctx context.Context, projID string) ([]string, 
 	if err != nil {
 		return nil, "", err
 	}
+
 	sum := sha256.Sum256([]byte(strings.Join(names, "\n")))
 	e := domainCacheEntry{names: names, etag: hex.EncodeToString(sum[:16]), at: time.Now()}
 	if h.domainCache == nil {
 		h.domainCache = map[string]domainCacheEntry{}
 	}
+
 	h.domainCache[projID] = e
 
 	return e.names, e.etag, nil

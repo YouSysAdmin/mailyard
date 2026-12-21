@@ -103,6 +103,7 @@ func runRelay(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("relay node: %w", err)
 	}
+
 	defer func() { _ = agent.Close() }()
 
 	// The environment checks run in the background: they make network

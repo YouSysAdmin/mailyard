@@ -42,6 +42,7 @@ type loginInput struct {
 // leaking policy.
 type registerInput struct {
 	Email string `json:"email"    validate:"required,email,max=254" normalize:"normalize"`
+
 	// Twelve, the same floor reset and change carry: the one route that
 	// needs no credential to reach must not have the weakest one. The
 	// number is repeated in each tag because a struct tag cannot name a

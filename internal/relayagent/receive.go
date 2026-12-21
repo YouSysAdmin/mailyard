@@ -314,6 +314,7 @@ func (s *receiveSession) Rcpt(to string, _ *smtp.RcptOptions) error {
 	if parsed, err := mail.ParseAddress(to); err == nil {
 		addr = parsed.Address
 	}
+
 	addr = strings.ToLower(strings.TrimSpace(addr))
 
 	if !s.backend.Accept.ready() {
@@ -393,6 +394,7 @@ func (s *receiveSession) Data(r io.Reader) (err error) {
 	if limit <= 0 {
 		limit = 26214400
 	}
+
 	raw, rerr := io.ReadAll(io.LimitReader(r, limit+1))
 	if rerr != nil {
 		return smtpdata.ReadError(rerr)
@@ -499,6 +501,7 @@ func (a *Agent) forwardReceived(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+
 		a.forwardOne(ctx, m)
 	}
 }
@@ -555,6 +558,7 @@ func (a *Agent) forwardOne(ctx context.Context, m *Received) {
 
 			return
 		}
+
 		a.retryForward(m, err)
 	}
 }
@@ -602,6 +606,7 @@ func forwardBackoff(attempts int) time.Duration {
 	for i := 1; i < attempts && d < 10*time.Minute; i++ {
 		d *= 2
 	}
+
 	if d > 10*time.Minute {
 		d = 10 * time.Minute
 	}

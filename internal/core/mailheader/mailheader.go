@@ -102,14 +102,19 @@ type Kind int
 const (
 	// KindInvalidName is a name that is not RFC 5322 ftext.
 	KindInvalidName Kind = iota + 1
+
 	// KindReserved is a name the builder owns.
 	KindReserved
+
 	// KindInvalidValue is a value carrying a control character.
 	KindInvalidValue
+
 	// KindTooMany is more than MaxCustom entries.
 	KindTooMany
+
 	// KindTooLong is a name or value past its cap.
 	KindTooLong
+
 	// KindDuplicate is a name given twice in one set, in any case.
 	KindDuplicate
 )

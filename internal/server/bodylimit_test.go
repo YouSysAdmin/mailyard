@@ -333,6 +333,7 @@ func post(t *testing.T, addr net.Addr, path string, size int, headers ...string)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
+
 	defer func() { _ = conn.Close() }()
 
 	if err := conn.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {

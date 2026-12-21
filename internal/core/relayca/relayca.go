@@ -245,6 +245,7 @@ func (c *CA) IssuePair(role Role, cn string, hosts []string, now time.Time) (cer
 	if err != nil {
 		return "", "", fmt.Errorf("generate key: %w", err)
 	}
+
 	csrTmpl := &x509.CertificateRequest{Subject: pkix.Name{CommonName: cn}}
 	csrDER, err := x509.CreateCertificateRequest(rand.Reader, csrTmpl, key)
 	if err != nil {

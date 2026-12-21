@@ -82,6 +82,7 @@ func (h *Handler) Report(c fiber.Ctx) error {
 			delivered++
 			continue
 		}
+
 		// Ran out of time rather than being refused. Final, but NOT
 		// the address's fault, so it must not be suppressed - the
 		// mailbox may be perfectly good and the fault ours.
@@ -91,6 +92,7 @@ func (h *Handler) Report(c fiber.Ctx) error {
 			btype = bmodel.TypeHard
 			suppress = true
 		}
+
 		byEmail[o.EmailID] = append(byEmail[o.EmailID], bounce.ReportedRecipient{
 			Address: o.Recipient, Type: btype, Suppress: suppress,
 			Reason: o.Reason,
@@ -120,6 +122,7 @@ func (h *Handler) Report(c fiber.Ctx) error {
 			return false, "the reporting node belongs to a different project than the message"
 		}
 	}
+
 	// A pull node's report is also what FINISHES its messages - the
 	// worker handed them over and has nothing more to do with them.
 	finished := 0

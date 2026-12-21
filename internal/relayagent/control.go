@@ -198,6 +198,7 @@ func (c *Control) postWith(ctx context.Context, client *http.Client, path string
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
+
 	defer func() { _ = resp.Body.Close() }()
 
 	// Bounded read: the control plane is trusted, but a proxy in front

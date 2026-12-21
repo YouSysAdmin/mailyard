@@ -103,6 +103,7 @@ func OpenSpool(dir string) (*Spool, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "data"), 0o700); err != nil {
 		return nil, fmt.Errorf("create spool directory: %w", err)
 	}
+
 	// A one-second open timeout rather than blocking forever: bbolt
 	// takes an exclusive file lock, so a second agent pointed at the
 	// same directory should fail to start with a clear message rather
@@ -116,6 +117,7 @@ func OpenSpool(dir string) (*Spool, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "received"), 0o700); err != nil {
 		return nil, fmt.Errorf("create spool directory: %w", err)
 	}
+
 	err = db.Update(func(tx *bolt.Tx) error {
 		for _, b := range [][]byte{bucketMessages, bucketMeta, bucketOutcomes, bucketInbound} {
 			if _, berr := tx.CreateBucketIfNotExists(b); berr != nil {
@@ -154,6 +156,7 @@ func (s *Spool) Put(m *Message, body []byte) error {
 	if err := os.WriteFile(path, body, 0o600); err != nil {
 		return fmt.Errorf("write message body: %w", err)
 	}
+
 	m.Size = int64(len(body))
 
 	if err := s.save(m); err != nil {
@@ -220,6 +223,7 @@ func (s *Spool) Due(now time.Time, limit int) ([]*Message, error) {
 			if m.NextAttempt.After(now) {
 				return nil
 			}
+
 			out = append(out, &m)
 
 			return nil
@@ -325,6 +329,7 @@ func (s *Spool) All() ([]*Message, error) {
 			if uerr := json.Unmarshal(v, &m); uerr != nil {
 				return nil
 			}
+
 			out = append(out, &m)
 
 			return nil
@@ -416,6 +421,7 @@ func (s *Spool) ReceivedDue(now time.Time, limit int) ([]*Received, error) {
 			if m.NextAttempt.After(now) {
 				return nil
 			}
+
 			out = append(out, &m)
 
 			return nil
@@ -543,6 +549,7 @@ func (s *Spool) SweepOrphans() (int, error) {
 		if err != nil {
 			return removed, err
 		}
+
 		removed += n
 	}
 
@@ -573,6 +580,7 @@ func (s *Spool) sweepDir(bucket []byte, dir string) (int, error) {
 		if filepath.Ext(name) != ".eml" {
 			continue
 		}
+
 		id := name[:len(name)-len(".eml")]
 		if known[id] {
 			continue

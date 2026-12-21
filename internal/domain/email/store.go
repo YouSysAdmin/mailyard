@@ -858,6 +858,7 @@ func scanEmail(r interface{ Scan(...any) error }) (*emailmodel.Email, error) {
 	if len(e.Metadata) == 0 {
 		e.Metadata = nil
 	}
+
 	if nextAt.Valid {
 		e.NextAttemptAt = new(nextAt.Time)
 	}

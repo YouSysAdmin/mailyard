@@ -156,10 +156,12 @@ func (w *WorkerIdentity) load(ctx context.Context) (*tls.Certificate, *x509.Cert
 	if err != nil {
 		return nil, nil, nil, err
 	}
+
 	pair, err := tls.X509KeyPair([]byte(client.CertPEM), []byte(client.KeyPEM))
 	if err != nil {
 		return nil, nil, nil, err
 	}
+
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM([]byte(client.CAPEM)) {
 		return nil, nil, nil, errors.New("relay ca bundle did not parse")
