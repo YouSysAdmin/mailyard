@@ -6,7 +6,7 @@ import (
 	"context"
 
 	"github.com/yousysadmin/mailyard/internal/core/smtpclient"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	ssmodel "github.com/yousysadmin/mailyard/internal/models/smtpserver"
 )
 

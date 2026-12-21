@@ -17,11 +17,11 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/ids"
 	"github.com/yousysadmin/mailyard/internal/core/response"
 	"github.com/yousysadmin/mailyard/internal/core/settings"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/core/validation"
 	"github.com/yousysadmin/mailyard/internal/domain"
 	"github.com/yousysadmin/mailyard/internal/domain/certificate"
 	"github.com/yousysadmin/mailyard/internal/domain/email"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	smodel "github.com/yousysadmin/mailyard/internal/models/setting"
 )
 

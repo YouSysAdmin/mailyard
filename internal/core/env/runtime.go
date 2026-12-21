@@ -22,11 +22,11 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/sessioncache"
 	"github.com/yousysadmin/mailyard/internal/core/sestopics"
 	"github.com/yousysadmin/mailyard/internal/core/settings"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/core/systemmail"
 	"github.com/yousysadmin/mailyard/internal/core/tlsbuild"
 	"github.com/yousysadmin/mailyard/internal/core/tracking"
 	"github.com/yousysadmin/mailyard/internal/database"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 )
 
 // Runtime is the server-scoped bag of dependencies. Built once in

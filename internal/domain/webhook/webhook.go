@@ -27,10 +27,10 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/paging"
 	"github.com/yousysadmin/mailyard/internal/core/response"
 	"github.com/yousysadmin/mailyard/internal/core/safedial"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/core/validation"
 	"github.com/yousysadmin/mailyard/internal/database"
 	"github.com/yousysadmin/mailyard/internal/domain"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	"github.com/yousysadmin/mailyard/internal/models/permission"
 	whmodel "github.com/yousysadmin/mailyard/internal/models/webhook"
 )

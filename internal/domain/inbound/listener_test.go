@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/yousysadmin/mailyard/internal/core/eventbus"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	dmodel "github.com/yousysadmin/mailyard/internal/models/domain"
 	imodel "github.com/yousysadmin/mailyard/internal/models/inbound"
 	suppressionmodel "github.com/yousysadmin/mailyard/internal/models/suppression"

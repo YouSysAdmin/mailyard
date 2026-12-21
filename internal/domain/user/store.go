@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/yousysadmin/mailyard/internal/core/ids"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/database"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	usermodel "github.com/yousysadmin/mailyard/internal/models/user"
 )
 

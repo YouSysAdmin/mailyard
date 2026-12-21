@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/yousysadmin/mailyard/internal/core/ids"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	sbmodel "github.com/yousysadmin/mailyard/internal/models/sandbox"
 )
 

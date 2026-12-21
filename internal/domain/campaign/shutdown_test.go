@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	cmodel "github.com/yousysadmin/mailyard/internal/models/campaign"
 )
 

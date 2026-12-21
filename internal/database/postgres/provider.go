@@ -7,6 +7,7 @@ import (
 
 	"github.com/yousysadmin/mailyard/internal/core/crypto"
 	"github.com/yousysadmin/mailyard/internal/core/env"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/database"
 	"github.com/yousysadmin/mailyard/internal/domain/analytics"
 	"github.com/yousysadmin/mailyard/internal/domain/apikey"
@@ -33,7 +34,6 @@ import (
 	"github.com/yousysadmin/mailyard/internal/domain/signupverify"
 	"github.com/yousysadmin/mailyard/internal/domain/smtpcredential"
 	"github.com/yousysadmin/mailyard/internal/domain/smtpserver"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	"github.com/yousysadmin/mailyard/internal/domain/stylesheet"
 	"github.com/yousysadmin/mailyard/internal/domain/subscriber"
 	"github.com/yousysadmin/mailyard/internal/domain/subscriberlist"

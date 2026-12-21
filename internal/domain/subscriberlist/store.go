@@ -14,8 +14,8 @@ import (
 
 	"github.com/yousysadmin/mailyard/internal/core/ids"
 
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/database"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	submodel "github.com/yousysadmin/mailyard/internal/models/subscriber"
 	slmodel "github.com/yousysadmin/mailyard/internal/models/subscriberlist"
 )

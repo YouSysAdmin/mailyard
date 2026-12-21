@@ -10,7 +10,7 @@ import (
 	coreaudit "github.com/yousysadmin/mailyard/internal/core/audit"
 	"github.com/yousysadmin/mailyard/internal/core/notify"
 	"github.com/yousysadmin/mailyard/internal/core/safetext"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	amodel "github.com/yousysadmin/mailyard/internal/models/audit"
 	nmodel "github.com/yousysadmin/mailyard/internal/models/notification"
 	whmodel "github.com/yousysadmin/mailyard/internal/models/webhook"

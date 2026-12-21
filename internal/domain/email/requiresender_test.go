@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	dmodel "github.com/yousysadmin/mailyard/internal/models/domain"
 )
 

@@ -18,7 +18,7 @@ import (
 
 	"github.com/yousysadmin/mailyard/internal/core/eventbus"
 	"github.com/yousysadmin/mailyard/internal/core/settings"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	nmodel "github.com/yousysadmin/mailyard/internal/models/notification"
 	smodel "github.com/yousysadmin/mailyard/internal/models/setting"
 )

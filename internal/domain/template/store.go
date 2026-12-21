@@ -12,8 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/database"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	tmodel "github.com/yousysadmin/mailyard/internal/models/template"
 )
 

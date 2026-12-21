@@ -12,7 +12,7 @@ import (
 
 	"github.com/yousysadmin/mailyard/internal/core/env"
 	coreoidc "github.com/yousysadmin/mailyard/internal/core/oidc"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	opmodel "github.com/yousysadmin/mailyard/internal/models/oauthprovider"
 )
 

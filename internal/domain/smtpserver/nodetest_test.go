@@ -13,8 +13,8 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/env"
 	"github.com/yousysadmin/mailyard/internal/core/ids"
 	"github.com/yousysadmin/mailyard/internal/core/smtpclient"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/domain/relaynode"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	nodemodel "github.com/yousysadmin/mailyard/internal/models/relaynode"
 	ssmodel "github.com/yousysadmin/mailyard/internal/models/smtpserver"
 )

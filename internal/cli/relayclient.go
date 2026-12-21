@@ -4,8 +4,8 @@ package cli
 
 import (
 	"github.com/yousysadmin/mailyard/internal/core/env"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/domain/relaynode"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 )
 
 // relayClientSource is the identity a delivery worker presents when the

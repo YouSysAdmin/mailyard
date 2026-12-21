@@ -7,7 +7,7 @@ import (
 	"fmt"
 
 	"github.com/yousysadmin/mailyard/internal/core/notify"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	cmodel "github.com/yousysadmin/mailyard/internal/models/campaign"
 	nmodel "github.com/yousysadmin/mailyard/internal/models/notification"
 	whmodel "github.com/yousysadmin/mailyard/internal/models/webhook"

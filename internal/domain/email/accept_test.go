@@ -13,8 +13,8 @@ import (
 
 	"github.com/yousysadmin/mailyard/internal/core/quota"
 	"github.com/yousysadmin/mailyard/internal/core/settings"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	coretracking "github.com/yousysadmin/mailyard/internal/core/tracking"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	dmodel "github.com/yousysadmin/mailyard/internal/models/domain"
 	emailmodel "github.com/yousysadmin/mailyard/internal/models/email"
 	planmodel "github.com/yousysadmin/mailyard/internal/models/plan"

@@ -11,7 +11,7 @@ import (
 
 	"github.com/yousysadmin/mailyard/internal/core/env"
 	"github.com/yousysadmin/mailyard/internal/core/settings"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	akmodel "github.com/yousysadmin/mailyard/internal/models/apikey"
 	settingmodel "github.com/yousysadmin/mailyard/internal/models/setting"
 )

@@ -3,5 +3,5 @@
 // /api/users CRUD handlers (endpoint.go), which are mounted behind
 // requireAuth + requireAdmin in server/routes.go.
 // The model lives in internal/models/user - the UserStore interface
-// in internal/domain/store.
+// in internal/core/store.
 package user

@@ -6,7 +6,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	nmodel "github.com/yousysadmin/mailyard/internal/models/notification"
 )
 

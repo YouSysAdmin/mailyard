@@ -12,7 +12,7 @@ import (
 
 	"github.com/yousysadmin/mailyard/internal/core/blob"
 	"github.com/yousysadmin/mailyard/internal/core/ids"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	templatedomain "github.com/yousysadmin/mailyard/internal/domain/template"
 	emailmodel "github.com/yousysadmin/mailyard/internal/models/email"
 	tmodel "github.com/yousysadmin/mailyard/internal/models/template"

@@ -16,7 +16,7 @@ import (
 
 	coreaudit "github.com/yousysadmin/mailyard/internal/core/audit"
 	"github.com/yousysadmin/mailyard/internal/core/env"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	amodel "github.com/yousysadmin/mailyard/internal/models/audit"
 	whmodel "github.com/yousysadmin/mailyard/internal/models/webhook"
 )

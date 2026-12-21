@@ -44,6 +44,7 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/settings"
 	"github.com/yousysadmin/mailyard/internal/core/systemmail"
 
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/core/tlsbuild"
 	coretracking "github.com/yousysadmin/mailyard/internal/core/tracking"
 	"github.com/yousysadmin/mailyard/internal/core/validation"
@@ -53,7 +54,6 @@ import (
 	"github.com/yousysadmin/mailyard/internal/domain/certificate"
 	"github.com/yousysadmin/mailyard/internal/domain/email"
 	"github.com/yousysadmin/mailyard/internal/domain/relaynode"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	"github.com/yousysadmin/mailyard/internal/domain/webhook"
 	campaignmodel "github.com/yousysadmin/mailyard/internal/models/campaign"
 	emailmodel "github.com/yousysadmin/mailyard/internal/models/email"

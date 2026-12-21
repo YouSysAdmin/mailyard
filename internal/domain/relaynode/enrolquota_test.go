@@ -12,7 +12,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/yousysadmin/mailyard/internal/core/env"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	akmodel "github.com/yousysadmin/mailyard/internal/models/apikey"
 	pmodel "github.com/yousysadmin/mailyard/internal/models/plan"
 	projmodel "github.com/yousysadmin/mailyard/internal/models/project"

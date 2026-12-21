@@ -7,7 +7,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	pmodel "github.com/yousysadmin/mailyard/internal/models/plan"
 	projmodel "github.com/yousysadmin/mailyard/internal/models/project"
 )

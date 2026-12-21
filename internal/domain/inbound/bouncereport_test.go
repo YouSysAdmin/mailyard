@@ -9,7 +9,7 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	bouncemodel "github.com/yousysadmin/mailyard/internal/models/bounce"
 	emailmodel "github.com/yousysadmin/mailyard/internal/models/email"
 	imodel "github.com/yousysadmin/mailyard/internal/models/inbound"

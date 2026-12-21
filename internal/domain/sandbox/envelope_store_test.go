@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/database/dbtest"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 )
 
 // Captures stored before the envelope was normalised carry the mailbox

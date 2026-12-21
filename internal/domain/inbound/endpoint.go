@@ -13,8 +13,8 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/keyset"
 	"github.com/yousysadmin/mailyard/internal/core/paging"
 	"github.com/yousysadmin/mailyard/internal/core/response"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/domain"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	imodel "github.com/yousysadmin/mailyard/internal/models/inbound"
 	webhookmodel "github.com/yousysadmin/mailyard/internal/models/webhook"
 )

@@ -15,12 +15,12 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/iplimit"
 	"github.com/yousysadmin/mailyard/internal/core/proxylisten"
 	"github.com/yousysadmin/mailyard/internal/core/safego"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/core/tlsbuild"
 	"github.com/yousysadmin/mailyard/internal/domain/certificate"
 	"github.com/yousysadmin/mailyard/internal/domain/email"
 	"github.com/yousysadmin/mailyard/internal/domain/inbound"
 	"github.com/yousysadmin/mailyard/internal/domain/sandbox"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	"github.com/yousysadmin/mailyard/internal/domain/submission"
 	smodel "github.com/yousysadmin/mailyard/internal/models/setting"
 )

@@ -4,5 +4,5 @@
 // per-project SMTP servers: the store encrypts passwords at rest
 // (core/crypto) and decrypts on read, endpoints live behind
 // requireAuth + requireProject in server/routes.go. The model is in
-// internal/models/smtpserver, the interface in internal/domain/store.
+// internal/models/smtpserver, the interface in internal/core/store.
 package smtpserver

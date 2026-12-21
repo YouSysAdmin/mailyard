@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	bmodel "github.com/yousysadmin/mailyard/internal/models/bounce"
 	dmodel "github.com/yousysadmin/mailyard/internal/models/domain"
 	emailmodel "github.com/yousysadmin/mailyard/internal/models/email"

@@ -11,8 +11,8 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/yousysadmin/mailyard/internal/core/env"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/domain"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	pmodel "github.com/yousysadmin/mailyard/internal/models/plan"
 	projmodel "github.com/yousysadmin/mailyard/internal/models/project"
 	submodel "github.com/yousysadmin/mailyard/internal/models/subscriber"

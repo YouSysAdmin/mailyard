@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/core/systemmail"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	dmodel "github.com/yousysadmin/mailyard/internal/models/domain"
 	emailmodel "github.com/yousysadmin/mailyard/internal/models/email"
 	projmodel "github.com/yousysadmin/mailyard/internal/models/project"

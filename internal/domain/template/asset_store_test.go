@@ -18,11 +18,11 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/blob"
 	"github.com/yousysadmin/mailyard/internal/core/env"
 	"github.com/yousysadmin/mailyard/internal/core/ids"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/database/dbtest"
 	"github.com/yousysadmin/mailyard/internal/domain"
 	"github.com/yousysadmin/mailyard/internal/domain/plan"
 	"github.com/yousysadmin/mailyard/internal/domain/project"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	projmodel "github.com/yousysadmin/mailyard/internal/models/project"
 	tmodel "github.com/yousysadmin/mailyard/internal/models/template"
 )

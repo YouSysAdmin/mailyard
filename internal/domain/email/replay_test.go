@@ -13,8 +13,8 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/yousysadmin/mailyard/internal/core/env"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/domain"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	akmodel "github.com/yousysadmin/mailyard/internal/models/apikey"
 	emailmodel "github.com/yousysadmin/mailyard/internal/models/email"
 	perm "github.com/yousysadmin/mailyard/internal/models/permission"

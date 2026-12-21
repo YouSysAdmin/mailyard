@@ -12,8 +12,8 @@ import (
 
 	"github.com/yousysadmin/mailyard/internal/core/crypto"
 	"github.com/yousysadmin/mailyard/internal/core/env"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/domain/certificate"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	certmodel "github.com/yousysadmin/mailyard/internal/models/certificate"
 	smodel "github.com/yousysadmin/mailyard/internal/models/setting"
 )

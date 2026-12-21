@@ -20,10 +20,10 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/paging"
 	"github.com/yousysadmin/mailyard/internal/core/response"
 	"github.com/yousysadmin/mailyard/internal/core/smtpclient"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/core/validation"
 	"github.com/yousysadmin/mailyard/internal/database"
 	"github.com/yousysadmin/mailyard/internal/domain"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	supmodel "github.com/yousysadmin/mailyard/internal/models/suppression"
 )
 

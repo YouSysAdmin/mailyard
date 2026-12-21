@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/database"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	sbmodel "github.com/yousysadmin/mailyard/internal/models/sandbox"
 	scmodel "github.com/yousysadmin/mailyard/internal/models/smtpcredential"
 )

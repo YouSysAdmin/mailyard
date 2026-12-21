@@ -7,9 +7,9 @@ import (
 	"testing"
 
 	"github.com/yousysadmin/mailyard/internal/core/ids"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/database/dbtest"
 	"github.com/yousysadmin/mailyard/internal/domain/email"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	stylesheetdomain "github.com/yousysadmin/mailyard/internal/domain/stylesheet"
 	templatedomain "github.com/yousysadmin/mailyard/internal/domain/template"
 	cmodel "github.com/yousysadmin/mailyard/internal/models/campaign"

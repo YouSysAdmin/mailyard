@@ -5,7 +5,7 @@ package inbound
 import (
 	"testing"
 
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	imodel "github.com/yousysadmin/mailyard/internal/models/inbound"
 )
 

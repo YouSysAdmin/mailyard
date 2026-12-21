@@ -19,7 +19,7 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/certgen"
 	"github.com/yousysadmin/mailyard/internal/core/env"
 	"github.com/yousysadmin/mailyard/internal/core/settings"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	certmodel "github.com/yousysadmin/mailyard/internal/models/certificate"
 	smodel "github.com/yousysadmin/mailyard/internal/models/setting"
 )

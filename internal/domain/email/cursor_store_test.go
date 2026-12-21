@@ -9,9 +9,9 @@ import (
 
 	"github.com/yousysadmin/mailyard/internal/core/ids"
 	"github.com/yousysadmin/mailyard/internal/core/keyset"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/database"
 	"github.com/yousysadmin/mailyard/internal/database/dbtest"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 )
 
 // Paging the log must not lose a message.

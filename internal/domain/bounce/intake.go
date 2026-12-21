@@ -9,7 +9,7 @@ import (
 
 	"github.com/yousysadmin/mailyard/internal/core/safetext"
 	"github.com/yousysadmin/mailyard/internal/core/smtpclient"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	bmodel "github.com/yousysadmin/mailyard/internal/models/bounce"
 	emailmodel "github.com/yousysadmin/mailyard/internal/models/email"
 	supmodel "github.com/yousysadmin/mailyard/internal/models/suppression"

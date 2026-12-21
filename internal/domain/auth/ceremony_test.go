@@ -14,7 +14,7 @@ import (
 
 	"github.com/yousysadmin/mailyard/internal/core/env"
 	corepasskey "github.com/yousysadmin/mailyard/internal/core/passkey"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 )
 
 // spentChallenges is the challenge ledger every node shares.

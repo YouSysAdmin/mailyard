@@ -15,9 +15,9 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/partition"
 	"github.com/yousysadmin/mailyard/internal/core/partitionalert"
 	"github.com/yousysadmin/mailyard/internal/core/retention"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/database"
 	"github.com/yousysadmin/mailyard/internal/domain/relaynode"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 )
 
 // registerJobs registers the scheduled jobs this role runs on rt.Cron.

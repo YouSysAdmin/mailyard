@@ -11,8 +11,8 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/ids"
 
 	"github.com/yousysadmin/mailyard/internal/core/keyset"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/database/dbtest"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	supmodel "github.com/yousysadmin/mailyard/internal/models/suppression"
 )
 

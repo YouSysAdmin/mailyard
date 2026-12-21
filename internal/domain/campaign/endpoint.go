@@ -15,10 +15,10 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/env"
 	"github.com/yousysadmin/mailyard/internal/core/paging"
 	"github.com/yousysadmin/mailyard/internal/core/response"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/core/validation"
 	"github.com/yousysadmin/mailyard/internal/domain"
 	"github.com/yousysadmin/mailyard/internal/domain/email"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
 	cmodel "github.com/yousysadmin/mailyard/internal/models/campaign"
 	submodel "github.com/yousysadmin/mailyard/internal/models/subscriber"
 )

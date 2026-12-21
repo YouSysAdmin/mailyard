@@ -11,7 +11,7 @@ import (
 // The cursor type lives in internal/core/keyset, which imports
 // nothing. This package reads one off an HTTP request, and it imports
 // fiber to do that - which is exactly why the type cannot live here.
-// internal/domain/store puts a Cursor in its filter structs, and a
+// internal/core/store puts a Cursor in its filter structs, and a
 // store interface that drags a web framework in with it is a store
 // interface no CLI command or test can touch cheaply.
 

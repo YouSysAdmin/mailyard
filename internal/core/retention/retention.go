@@ -22,7 +22,7 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/blob"
 	"github.com/yousysadmin/mailyard/internal/core/partition"
 	"github.com/yousysadmin/mailyard/internal/core/settings"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	smodel "github.com/yousysadmin/mailyard/internal/models/setting"
 )
 

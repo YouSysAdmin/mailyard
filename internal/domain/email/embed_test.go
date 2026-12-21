@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/yousysadmin/mailyard/internal/core/attachcache"
-	"github.com/yousysadmin/mailyard/internal/domain/store"
+	"github.com/yousysadmin/mailyard/internal/core/store"
 	emailmodel "github.com/yousysadmin/mailyard/internal/models/email"
 	tmodel "github.com/yousysadmin/mailyard/internal/models/template"
 )
