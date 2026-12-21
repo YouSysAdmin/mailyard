@@ -3,19 +3,19 @@
 package permission
 
 import (
-	"github.com/yousysadmin/mailyard/internal/core/eventbus"
+	"github.com/yousysadmin/mailyard/internal/models/event"
 	whmodel "github.com/yousysadmin/mailyard/internal/models/webhook"
 )
 
 // eventResource names the resource an event describes, for both the
 // live feed and outgoing webhooks. Receiving an event takes read on it.
 var eventResource = map[string]Resource{
-	eventbus.TypeEmailQueued:      ResourceEmails,
-	eventbus.TypeEmailSent:        ResourceEmails,
-	eventbus.TypeEmailFailed:      ResourceEmails,
-	eventbus.TypeInboundReceived:  ResourceInbound,
-	eventbus.TypeCampaignProgress: ResourceCampaigns,
-	eventbus.TypeNotification:     ResourceNotifications,
+	event.TypeEmailQueued:      ResourceEmails,
+	event.TypeEmailSent:        ResourceEmails,
+	event.TypeEmailFailed:      ResourceEmails,
+	event.TypeInboundReceived:  ResourceInbound,
+	event.TypeCampaignProgress: ResourceCampaigns,
+	event.TypeNotification:     ResourceNotifications,
 
 	whmodel.EventEmailSuppressed:   ResourceEmails,
 	whmodel.EventEmailCancelled:    ResourceEmails,

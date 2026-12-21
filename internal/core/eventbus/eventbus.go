@@ -23,16 +23,18 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/yousysadmin/mailyard/internal/models/event"
 )
 
-// Event types. The set is closed so the console can switch on it.
+// Event types, named in the event model so a model can refer to them.
 const (
-	TypeEmailQueued      = "email.queued"
-	TypeEmailSent        = "email.sent"
-	TypeEmailFailed      = "email.failed"
-	TypeInboundReceived  = "email.inbound.received"
-	TypeNotification     = "notification.created"
-	TypeCampaignProgress = "campaign.progress"
+	TypeEmailQueued      = event.TypeEmailQueued
+	TypeEmailSent        = event.TypeEmailSent
+	TypeEmailFailed      = event.TypeEmailFailed
+	TypeInboundReceived  = event.TypeInboundReceived
+	TypeNotification     = event.TypeNotification
+	TypeCampaignProgress = event.TypeCampaignProgress
 )
 
 // Event is one thing that happened in a project.
