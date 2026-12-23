@@ -33,9 +33,11 @@ func TestThePreviewComponentHoldsBackTheSendersImages(t *testing.T) {
 	// CSS url() fetches exactly as an img does - blocking one of the three
 	// blocks nothing in a real email.
 	for _, what := range []struct{ needle, why string }{
-		{"data-blocked-src", "an img src would load and tell the sender the message was opened"},
-		{"data-blocked-srcset", "srcset is preferred over src, so blocking src alone blocks nothing"},
-		{"url(", "a CSS background image fetches exactly as an img does"},
+		{"withoutRemoteImages(stripped.value)", "the component does not run the pass at all"},
+		{"data-blocked-", "nothing renames an attribute a browser fetches"},
+		{"'src',", "an img src would load and tell the sender the message was opened"},
+		{"'srcset',", "srcset is preferred over src, so blocking src alone blocks nothing"},
+		{"withoutRemoteCSS(css)", "a CSS background image fetches exactly as an img does"},
 	} {
 		if !strings.Contains(vue, what.needle) {
 			t.Errorf("HtmlPreview.vue no longer neutralises %s - %s", what.needle, what.why)
@@ -101,17 +103,22 @@ func TestTheConsolePolicyPermitsRemoteImages(t *testing.T) {
 	}
 }
 
-// readPreviewComponent returns the console's preview component source.
+// readPreviewComponent returns the console's preview component source,
+// with the pass it hands the sender's images to.
 func readPreviewComponent(t *testing.T) string {
 	t.Helper()
 
-	path := filepath.Join(repoRoot(t), "web", "src", "components", "HtmlPreview.vue")
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read HtmlPreview.vue: %v", err)
+	var out strings.Builder
+	for _, name := range []string{"components/HtmlPreview.vue", "composables/remoteImages.ts"} {
+		body, err := os.ReadFile(filepath.Join(repoRoot(t), "web", "src", filepath.FromSlash(name)))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+
+		out.Write(body)
 	}
 
-	return string(body)
+	return out.String()
 }
 
 // consoleCSP assembles the site policy out of securityHeaders.

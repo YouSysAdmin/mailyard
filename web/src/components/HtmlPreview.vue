@@ -17,6 +17,8 @@
 // a real webmail fetching the same image.
 import { computed, ref, watch } from 'vue'
 
+import { withoutRemoteImages } from '../composables/remoteImages'
+
 const props = defineProps<{
   html: string
   title?: string
@@ -128,87 +130,13 @@ function withInlineImages(html: string): string {
     })
 }
 
-// Remote images, held back until the reader asks for them.
-//
-// Fetching a remote image tells whoever hosts it that this message was
-// opened, when, and roughly from where. For mail a stranger sent us that
-// is a read receipt nobody agreed to send, which is why every mail
-// client defaults it off too.
-//
-// The CSP cannot do this for us. The console's policy is `img-src * data:
-// blob:` and has to be, since an email's images are the email and a
-// preview that renders none of them is not a preview. A srcdoc document
-// inherits that policy and cannot narrow it per frame - give the frame
-// its own `<meta http-equiv="Content-Security-Policy">` and the parent
-// directive still decides.
-//
-// So we do it here instead. Every remote reference becomes a data-
-// attribute, which no browser fetches. Nothing is destroyed and nothing
-// needs undoing: the rendered body is recomputed from props.html, so
-// showing images is just not running this pass.
-//
-// data: and cid: are left alone. A data URI is bytes already in the
-// message and fetches nothing, and emails embed logos that way
-// constantly, so blocking them would break the common case to prevent a
-// request that never happens. cid: does not resolve here at all.
-function withoutRemoteImages(html: string): string {
-  const remote = (value: string) => !/^\s*(data:|cid:)/i.test(value)
-
-  // An attribute value in any of its three spellings. Unquoted is legal
-  // HTML and what every minifier emits, and a pattern that insists on
-  // quotes lets those images load with no notice offered at all. The
-  // name may also follow a slash straight after the tag name, since
-  // `<img/src=...>` is read as an attribute by every browser. Only
-  // there, so a `/src=` inside some other attribute's URL is left alone.
-  const attr = (name: string) =>
-    new RegExp(
-      `(?:\\s|(?<=<[a-z][^\\s/>]*)/)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>"']+))`,
-      'gi',
-    )
-
-  return (
-    html
-      // src on any element: img, and the rarer input type=image shape a
-      // mail builder can emit.
-      .replace(attr('src'), (whole, dq, sq, bare) => {
-        const value = dq ?? sq ?? bare ?? ''
-
-        return remote(value) ? ` data-blocked-src=${JSON.stringify(value)}` : whole
-      })
-      // srcset is used in PREFERENCE to src, so blocking one without the
-      // other blocks nothing at all.
-      .replace(attr('srcset'), (whole, dq, sq, bare) => {
-        const value = dq ?? sq ?? bare ?? ''
-
-        return remote(value) ? ` data-blocked-srcset=${JSON.stringify(value)}` : whole
-      })
-      // The legacy background attribute on body, table and td, still how
-      // table-built email sets a backdrop, and video poster. Both fetch
-      // exactly as an img does.
-      .replace(attr('(background|poster)'), (whole, name, dq, sq, bare) => {
-        const value = dq ?? sq ?? bare ?? ''
-
-        return remote(value)
-          ? ` data-blocked-${name.toLowerCase()}=${JSON.stringify(value)}`
-          : whole
-      })
-      // CSS url() in a style attribute or a <style> block. Background
-      // images are how a great deal of real email art-directs itself, and
-      // they fetch exactly as an <img> does.
-      .replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (whole, _q, value) =>
-        remote(value) ? 'none /* blocked */' : whole,
-      )
-  )
-}
-
 // off by default, per frame, and not remembered. Deciding to load one
 // sender's images is not a standing decision about every other sender.
 const showImages = ref(false)
 
 const stripped = computed(() => withInlineImages(withoutOurTracking(props.html ?? '')))
-const rendered = computed(() =>
-  showImages.value ? stripped.value : withoutRemoteImages(stripped.value),
-)
+const held = computed(() => withoutRemoteImages(stripped.value))
+const rendered = computed(() => (showImages.value ? stripped.value : held.value.html))
 
 // A fresh frame per document. Changing srcdoc while the frame is still
 // loading the previous one can leave the old document on screen, which
@@ -220,9 +148,7 @@ watch(rendered, () => frameKey.value++)
 // Whether there is anything to offer. A body with no remote reference
 // gets no notice bar: offering to load images that do not exist reads as
 // a broken feature.
-const hasRemote = computed(
-  () => showImages.value || withoutRemoteImages(stripped.value) !== stripped.value,
-)
+const hasRemote = computed(() => held.value.blocked)
 
 // With fill the frame is a flex child that takes what is left, and the
 // minimum goes to ZERO. A flex item will not shrink below its content
