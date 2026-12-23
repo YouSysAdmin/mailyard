@@ -68,8 +68,11 @@ type Outcome struct {
 	// Delivered is true when the destination accepted it.
 	Delivered bool
 
-	// Permanent distinguishes a refusal from having run out of time.
-	// Both are final, but only one is the recipient's fault.
+	// Permanent says the ADDRESS was refused: an RCPT TO refusal, or a
+	// domain that takes no mail. The platform suppresses it on this
+	// word. A message refused as a whole, one that ran out of time and
+	// one the node lost are final too, and none is the recipient's
+	// fault.
 	Permanent bool
 	Reason    string
 }
@@ -180,7 +183,7 @@ func (d *Deliverer) attempt(ctx context.Context, m *Message) {
 	// must not make another connection, however transient its last
 	// failure looked.
 	if d.expired(m) {
-		d.giveUp(ctx, m, "gave up after "+d.MaxLifetime.String())
+		d.giveUp(ctx, m, false, "gave up after "+d.MaxLifetime.String())
 
 		return
 	}
@@ -191,7 +194,7 @@ func (d *Deliverer) attempt(ctx context.Context, m *Message) {
 		// as a failure rather than leaving a message that can never
 		// succeed cycling through the queue forever.
 		d.Log.Error("relay node: message body is unreadable", "id", m.ID, "err", err)
-		d.giveUp(ctx, m, "message body was lost on the node")
+		d.giveUp(ctx, m, false, "message body was lost on the node")
 
 		return
 	}
@@ -199,7 +202,7 @@ func (d *Deliverer) attempt(ctx context.Context, m *Message) {
 	targets, err := d.Lookup.Resolve(ctx, m.Domain)
 	if err != nil {
 		if mxErr, ok := errors.AsType[*mx.Error](err); ok && mxErr.Permanent() {
-			d.giveUp(ctx, m, mxErr.Error())
+			d.giveUp(ctx, m, true, mxErr.Error())
 
 			return
 		}
@@ -246,8 +249,9 @@ func (d *Deliverer) attempt(ctx context.Context, m *Message) {
 		if permanent(err) {
 			// The destination refused the message itself, not one
 			// recipient, or the envelope cannot be written at all.
-			// Retrying asks the same question again.
-			d.giveUp(ctx, m, err.Error())
+			// Retrying asks the same question again. A blocklisted IP or
+			// a content rule says nothing about the addresses.
+			d.giveUp(ctx, m, false, err.Error())
 
 			return
 		}
@@ -347,15 +351,13 @@ func (d *Deliverer) defer_(m *Message, reason string) {
 }
 
 // giveUp reports every remaining recipient as failed and drops the
-// message. Reported as NOT permanent when we simply ran out of time -
-// the address may be perfectly good and the platform should not
-// suppress it.
-func (d *Deliverer) giveUp(ctx context.Context, m *Message, reason string) {
-	permanent := !d.expired(m)
+// message. addressRefused says the addresses themselves are bad, which
+// has the platform suppress them - see Outcome.Permanent.
+func (d *Deliverer) giveUp(ctx context.Context, m *Message, addressRefused bool, reason string) {
 	for _, rcpt := range m.Recipients {
 		d.report(ctx, Outcome{
 			EmailID: m.EmailID, Recipient: rcpt,
-			Permanent: permanent, Reason: reason,
+			Permanent: addressRefused, Reason: reason,
 		})
 	}
 
@@ -411,7 +413,7 @@ func (d *Deliverer) SweepExpired(ctx context.Context) error {
 
 	for _, m := range all {
 		if d.expired(m) {
-			d.giveUp(ctx, m, fmt.Sprintf("gave up after %s", d.MaxLifetime))
+			d.giveUp(ctx, m, false, fmt.Sprintf("gave up after %s", d.MaxLifetime))
 		}
 	}
 

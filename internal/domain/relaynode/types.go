@@ -147,8 +147,10 @@ type claimInput struct {
 	// Holding lists the messages the node still has in its spool. The
 	// platform pushes their expiry out, so a node that is alive keeps
 	// its assignments and one that is not loses them to the next
-	// candidate after relay_nodes.assignment_ttl.
-	Holding []string `json:"holding" validate:"omitempty,max=1000,dive,uuid"`
+	// candidate after relay_nodes.assignment_ttl. The bound keeps a full
+	// claim inside the 1 MiB body an unverified caller may send, and has
+	// to stay above what a node will hold (relayagent maxHolding).
+	Holding []string `json:"holding" validate:"omitempty,max=20000,dive,uuid"`
 }
 
 // claimedMessage is one assigned message, bytes included.

@@ -227,15 +227,16 @@ bounce rows through the same intake as a DSN or an SES notification, under the s
 two rules: the id must name a real message, and each recipient must be one that
 message went to.
 
-Two outcomes are final and they are not the same:
+Three outcomes are final and they are not the same:
 
-| Outcome                                          | Recorded as | Suppressed |
-|--------------------------------------------------|-------------|------------|
-| Permanent refusal (5xx, null MX, no such domain) | hard bounce | yes        |
-| Ran out of time after `max_lifetime`             | soft bounce | no         |
+| Outcome                                                          | Recorded as | Suppressed |
+|------------------------------------------------------------------|-------------|------------|
+| Recipient refused (5xx to RCPT TO, null MX, no such domain)      | hard bounce | yes        |
+| Message refused (5xx to the greeting, the sender or the content) | soft bounce | no         |
+| Ran out of time after `max_lifetime`                             | soft bounce | no         |
 
-The second is deliberate. Running out of time is our failure, not the address's, and
-suppressing a good mailbox over it would be worse than the original delay.
+Only the first is about the address. A blocklisted IP or a content rule refuses the message whoever it is for, and
+running out of time is our failure, so suppressing a good mailbox over either would be worse than the original delay.
 
 Outcomes are written to the node's own queue before they are sent, so a node that
 crashes with a report pending still delivers it afterwards.

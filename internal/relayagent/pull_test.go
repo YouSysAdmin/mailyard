@@ -4,6 +4,7 @@ package relayagent
 
 import (
 	"encoding/base64"
+	"net/http"
 	"slices"
 	"testing"
 
@@ -70,5 +71,25 @@ func TestADeliveredButUnreportedMessageIsNotClaimedAgain(t *testing.T) {
 
 	if len(held) != 0 {
 		t.Errorf("held after report: %v", held)
+	}
+}
+
+// Only an answer about the NODE ends claiming. A claim the platform could
+// not read is about that claim, and ending on it stopped a node with a
+// long backlog until somebody restarted it.
+func TestOnlyARefusedNodeStopsClaiming(t *testing.T) {
+	a := &Agent{log: quietLog()}
+	for status, want := range map[int]bool{
+		http.StatusUnauthorized:          true,
+		http.StatusForbidden:             true,
+		http.StatusNotFound:              true,
+		http.StatusBadRequest:            false,
+		http.StatusRequestEntityTooLarge: false,
+		http.StatusTooManyRequests:       false,
+		http.StatusServiceUnavailable:    false,
+	} {
+		if got := a.claimsRefused(&ControlError{Status: status}); got != want {
+			t.Errorf("%d ends claiming: %v, want %v", status, got, want)
+		}
 	}
 }

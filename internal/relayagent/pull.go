@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 )
@@ -32,11 +33,29 @@ const claimWait = 30 * time.Second
 // claimRetry paces claims after a control error.
 const claimRetry = 5 * time.Second
 
+// maxHeld is how many messages the spool may hold before the node takes
+// no more. Deferred mail counts, and a greylisted or dead domain keeps
+// it for days, so this has to be far above an ordinary backlog.
+const maxHeld = 10_000
+
+// maxHolding is the platform's bound on the ids one claim may name
+// (claimInput.Holding). Above maxHeld, so a full spool can still name
+// everything in it.
+const maxHolding = 20_000
+
 func (a *Agent) pullLoop(ctx context.Context) {
 	for ctx.Err() == nil {
 		holding, err := a.spool.EmailIDs()
 		if err != nil {
 			a.log.Error("relay node: could not list the spool", "err", err)
+		}
+
+		if len(holding) >= maxHeld {
+			if !a.keepHeld(ctx, holding) {
+				return
+			}
+
+			continue
 		}
 
 		max := a.cfg.DeliveryConcurrency * 2
@@ -51,10 +70,7 @@ func (a *Agent) pullLoop(ctx context.Context) {
 				return
 			}
 
-			if ce, ok := errors.AsType[*ControlError](err); ok && ce.Fatal() {
-				a.log.Error("relay node: the control plane refuses this node's claims - it will deliver what it has and take nothing new",
-					"err", err)
-
+			if a.claimsRefused(err) {
 				return
 			}
 
@@ -94,6 +110,54 @@ func (a *Agent) pullLoop(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// keepHeld tells the platform the node still holds its messages, taking
+// nothing new, and waits before the next look. There is no call for
+// that alone, so the claim asks for one message and drops what comes
+// back: a claim changes no row, so a message nobody spooled runs out
+// its assignment and goes back to the queue. Reports false when the
+// loop must end.
+func (a *Agent) keepHeld(ctx context.Context, holding []string) bool {
+	a.log.Warn("relay node: the spool is full, taking no new mail until it drains", "held", len(holding))
+
+	named := holding[:min(len(holding), maxHolding)]
+	if _, err := a.ctrl.Claim(ctx, a.nodeID, a.token, 1, 0, named); err != nil {
+		if ctx.Err() != nil || a.claimsRefused(err) {
+			return false
+		}
+
+		a.log.Warn("relay node: could not renew the held messages, will retry", "err", err)
+	}
+
+	select {
+	case <-time.After(claimWait):
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// claimsRefused reports, and logs, an answer that ends claiming: the
+// platform does not accept this node. Narrower than Fatal, because a
+// claim it could not read is about that claim. Ending on one left a node
+// with a long backlog delivering nothing until somebody restarted it.
+func (a *Agent) claimsRefused(err error) bool {
+	ce, ok := errors.AsType[*ControlError](err)
+	if !ok {
+		return false
+	}
+
+	switch ce.Status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+	default:
+		return false
+	}
+
+	a.log.Error("relay node: the control plane refuses this node's claims - it will deliver what it has and take nothing new",
+		"err", err)
+
+	return true
 }
 
 // claimEarly is how soon an empty claim counts as one that did not park.

@@ -422,7 +422,9 @@ func TestOnlyDeferredRecipientsAreRetried(t *testing.T) {
 }
 
 // A 5xx from the exchanger is the domain's answer. Retrying for three
-// days asks the same question again.
+// days asks the same question again. It is not about the recipient
+// though - a blocklisted IP or a content rule answers the same way - and
+// Permanent has the platform suppress the address.
 func TestAPermanentRefusalIsFinal(t *testing.T) {
 	s := testSpool(t)
 	m := queued(ids.New())
@@ -441,7 +443,7 @@ func TestAPermanentRefusalIsFinal(t *testing.T) {
 		t.Error("a permanently refused message is still being retried")
 	}
 
-	if len(*outcomes) != 1 || !(*outcomes)[0].Permanent {
+	if len(*outcomes) != 1 || (*outcomes)[0].Permanent || (*outcomes)[0].Delivered {
 		t.Errorf("outcomes: %+v", *outcomes)
 	}
 }
