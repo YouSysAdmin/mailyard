@@ -415,12 +415,18 @@ func scanUser(r interface{ Scan(...any) error }) (*usermodel.User, error) {
 func (s *Store) TOTPLockedUntil(ctx context.Context, userID string) (*time.Time, error) {
 	var until sql.NullTime
 	err := s.QueryRow(ctx, `SELECT totp_locked_until FROM users WHERE id = ?`, userID).Scan(&until)
-	if errors.Is(err, sql.ErrNoRows) || !until.Valid {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 
+	// Before Valid, which is false on a failed read too: a database
+	// error must not read as "not locked".
 	if err != nil {
 		return nil, err
+	}
+
+	if !until.Valid {
+		return nil, nil
 	}
 
 	return &until.Time, nil
@@ -463,12 +469,18 @@ func (s *Store) ClearTOTPFailures(ctx context.Context, userID string) error {
 func (s *Store) LoginLockedUntil(ctx context.Context, userID string) (*time.Time, error) {
 	var until sql.NullTime
 	err := s.QueryRow(ctx, `SELECT login_locked_until FROM users WHERE id = ?`, userID).Scan(&until)
-	if errors.Is(err, sql.ErrNoRows) || !until.Valid {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 
+	// Before Valid, which is false on a failed read too: a database
+	// error must not read as "not locked".
 	if err != nil {
 		return nil, err
+	}
+
+	if !until.Valid {
+		return nil, nil
 	}
 
 	return &until.Time, nil

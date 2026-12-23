@@ -15,6 +15,8 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/database/dbtest"
 	"github.com/yousysadmin/mailyard/internal/domain"
+	"github.com/yousysadmin/mailyard/internal/domain/passwordreset"
+	"github.com/yousysadmin/mailyard/internal/domain/signupverify"
 	akmodel "github.com/yousysadmin/mailyard/internal/models/apikey"
 	usermodel "github.com/yousysadmin/mailyard/internal/models/user"
 )
@@ -37,7 +39,10 @@ func TestTheLastAdministratorSurvivesTheHandler(t *testing.T) {
 		t.Fatalf("seed admin: %v", err)
 	}
 
-	h := &Handler{Runtime: &env.Runtime{Store: &store.Store{User: st, Project: &fakeMemberships{}}}}
+	h := &Handler{Runtime: &env.Runtime{Store: &store.Store{
+		User: st, Project: &fakeMemberships{},
+		PasswordReset: passwordreset.NewStore(db), SignupVerify: signupverify.NewStore(db),
+	}}}
 	app := fiber.New()
 	app.Use(func(c fiber.Ctx) error {
 		c.Locals(domain.ContextKey, &domain.RequestContext{AdminAPIKey: &akmodel.Admin{ID: "k"}})

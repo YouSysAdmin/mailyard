@@ -170,7 +170,8 @@ func (h *Handler) Update(c fiber.Ctx) error {
 		return response.Forbidden(c, "cannot change your own admin or disabled flags")
 	}
 
-	if in.Email != "" && in.Email != u.Email {
+	emailChanged := in.Email != "" && in.Email != u.Email
+	if emailChanged {
 		other, err := h.Runtime.Store.User.Get(c.Context(), in.Email)
 		if err != nil {
 			return response.Internal(c, err)
@@ -195,6 +196,7 @@ func (h *Handler) Update(c fiber.Ctx) error {
 	// Read before the flags move: this is the fact the guarded write
 	// below is chosen on.
 	wasAdmin := u.Admin && !u.Disabled
+	wasDisabled := u.Disabled
 	if in.Admin != nil {
 		u.Admin = *in.Admin
 	}
@@ -238,15 +240,31 @@ func (h *Handler) Update(c fiber.Ctx) error {
 	// per request), so the two controls used together must both take
 	// effect at once: the intruder's cookie and any reset link already
 	// mailed go with the old password.
-	if in.Password != "" {
+	//
+	// Disabling ends the sessions too, so enabling the account again does
+	// not bring back whoever was signed in.
+	if in.Password != "" || (u.Disabled && !wasDisabled) {
 		if _, err := h.Runtime.Store.Session.RevokeAllForUser(c.Context(), u.ID); err != nil {
-			slog.Warn("users: revoking sessions after an admin password set failed",
+			slog.Warn("users: revoking sessions after an admin update failed",
 				"user_id", u.ID, "err", err)
 		}
 
 		h.Runtime.Sessions.InvalidateAll()
+	}
+
+	// A mailed link names the account, not the address it went to. Left
+	// alive across an address change, a link in the OLD mailbox still
+	// sets the password.
+	if in.Password != "" || emailChanged {
 		if err := h.Runtime.Store.PasswordReset.InvalidateForUser(c.Context(), u.ID, time.Now().UTC()); err != nil {
-			slog.Warn("users: invalidating reset tokens after an admin password set failed",
+			slog.Warn("users: invalidating reset tokens after an admin update failed",
+				"user_id", u.ID, "err", err)
+		}
+	}
+
+	if emailChanged {
+		if err := h.Runtime.Store.SignupVerify.InvalidateForUser(c.Context(), u.ID, time.Now().UTC()); err != nil {
+			slog.Warn("users: invalidating confirmation links after an address change failed",
 				"user_id", u.ID, "err", err)
 		}
 	}
