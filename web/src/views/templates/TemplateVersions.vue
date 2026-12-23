@@ -132,8 +132,10 @@ async function save() {
   saving.value = true
   try {
     const res = await templatesApi.updateVersion(props.templateId, target.id, {
-      stylesheet_id: form.value.stylesheet_id || undefined,
-      sample_data: form.value.sample_data || undefined,
+      // Sent even when empty, which is what takes them off. Left out, the
+      // server keeps the stored value.
+      stylesheet_id: form.value.stylesheet_id,
+      sample_data: form.value.sample_data.trim(),
     })
     const saved = res.data.version
     versions.value = versions.value.map((v) => (v.id === saved.id ? saved : v))

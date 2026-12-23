@@ -2669,6 +2669,12 @@ type VersionResponse struct {
 	Version *Version `json:"version"`
 }
 
+// VersionUpdateInput is the request body.
+type VersionUpdateInput struct {
+	StylesheetID *string `json:"stylesheet_id"`
+	SampleData   *string `json:"sample_data"`
+}
+
 // Webhook is the wire body.
 type Webhook struct {
 	ID             string     `json:"id"`

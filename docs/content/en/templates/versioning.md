@@ -58,7 +58,8 @@ get consecutive numbers, and deleting the highest version does not hand its numb
 PATCH /api/v1/templates/{templateId}/versions/{versionId}
 ```
 
-Changes the same two settings. To change what the version renders, edit its
+Changes the same two settings. A field left out keeps its value, and an empty string clears it: `"stylesheet_id": ""`
+detaches the stylesheet, `"sample_data": ""` removes the sample data. To change what the version renders, edit its
 [localizations](/docs/templates/localization).
 
 ## Activate

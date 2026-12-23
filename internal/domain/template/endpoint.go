@@ -327,21 +327,24 @@ func (h *Handler) UpdateVersion(c fiber.Ctx) error {
 		return response.NotFound(c, "version not found")
 	}
 
-	in, resp, ok := validation.Bind[versionInput](c)
+	in, resp, ok := validation.Bind[versionUpdateInput](c)
 	if !ok {
 		return resp
 	}
 
-	if in.StylesheetID != "" {
-		if ok, resp := h.checkStylesheet(c, rc.Project.ID, in.StylesheetID); !ok {
-			return resp
-		}
+	if in.StylesheetID != nil {
+		v.StylesheetID = nil
+		if *in.StylesheetID != "" {
+			if ok, resp := h.checkStylesheet(c, rc.Project.ID, *in.StylesheetID); !ok {
+				return resp
+			}
 
-		v.StylesheetID = new(in.StylesheetID)
+			v.StylesheetID = in.StylesheetID
+		}
 	}
 
-	if in.SampleData != "" {
-		v.SampleData = in.SampleData
+	if in.SampleData != nil {
+		v.SampleData = *in.SampleData
 	}
 
 	if err := h.Runtime.Store.Template.PutVersion(c.Context(), rc.Project.ID, v); err != nil {

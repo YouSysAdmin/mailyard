@@ -1757,7 +1757,7 @@ func (c *Client) DeleteTemplateVersion(ctx context.Context, id string, versionId
 // UpdateTemplateVersion Update version.
 //
 // PATCH /templates/:id/versions/:versionId
-func (c *Client) UpdateTemplateVersion(ctx context.Context, id string, versionId string, body VersionInput, opts ...RequestOption) (VersionResponse, error) {
+func (c *Client) UpdateTemplateVersion(ctx context.Context, id string, versionId string, body VersionUpdateInput, opts ...RequestOption) (VersionResponse, error) {
 	return do[VersionResponse](ctx, c, "PATCH", fmt.Sprintf("/templates/%s/versions/%s", escape(id), escape(versionId)), body, opts)
 }
 

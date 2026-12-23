@@ -82,6 +82,8 @@ PATCH /api/v1/templates/{templateId}/versions/{versionId}
 { "stylesheet_id": "0198f6a1-3c7e-7b21-9f4d-2a5c8e0b1d33" }
 ```
 
+An empty `stylesheet_id` detaches it again.
+
 The stylesheet itself is shared and live: `PUT /api/v1/stylesheets/{id}` changes the CSS of every version pointing at it,
 the active ones included, from the next send on. That is what makes a house-style correction one edit. To restyle
 through review instead, create a new stylesheet, point a draft version at it, preview, and activate that version - the

@@ -179,9 +179,9 @@ func ConsoleDocs() []apidoc.Route {
 			Method:      "PATCH",
 			Path:        "/templates/:id/versions/:versionId",
 			Summary:     "Update version",
-			Description: "Needs the `templates:write` permission.",
+			Description: "Needs the `templates:write` permission. An omitted field is kept, an empty one is cleared.",
 			PathParams:  []apidoc.Param{{Name: "id"}, {Name: "versionId"}},
-			Request:     versionInput{},
+			Request:     versionUpdateInput{},
 			Responses:   []apidoc.Response{apidoc.OK("The result.", VersionResponse{})},
 		},
 		{

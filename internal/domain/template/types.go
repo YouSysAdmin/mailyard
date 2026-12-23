@@ -51,6 +51,13 @@ type versionInput struct {
 	SampleData   string `json:"sample_data"   validate:"omitempty,max=65536,json"`
 }
 
+// versionUpdateInput is a partial update. Pointers, so an empty value
+// takes the stylesheet or the sample data off and an absent one keeps it.
+type versionUpdateInput struct {
+	StylesheetID *string `json:"stylesheet_id" validate:"omitzero,uuid"`
+	SampleData   *string `json:"sample_data"   validate:"omitzero,max=65536,json"`
+}
+
 type localizationInput struct {
 	Language string `json:"language" validate:"required,min=2,max=10"  normalize:"normalize"`
 	Subject  string `json:"subject"  validate:"required,notblank,max=1000,template=text"`
