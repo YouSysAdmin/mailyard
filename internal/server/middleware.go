@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"mime"
 	"net/url"
@@ -105,7 +106,11 @@ func stampSession(c fiber.Ctx, rt *env.Runtime) (bool, error) {
 	// Tokens carry a jti naming a row in the sessions table, which
 	// is what makes them revocable. resolveSession refuses a token
 	// without one.
-	claims, ok := resolveSession(c, rt)
+	claims, ok, err := resolveSession(c, rt)
+	if err != nil {
+		return false, response.Internal(c, err)
+	}
+
 	if !ok {
 		// One message for "no token", "bad token" and "revoked
 		// session" alike. The previous version appended the JWT
@@ -203,7 +208,12 @@ func requirePageAuth(rt *env.Runtime) fiber.Handler {
 			return c.Next()
 		}
 
-		if pageSessionIsLive(c, rt) {
+		live, err := pageSessionIsLive(c, rt)
+		if err != nil {
+			return response.Internal(c, err)
+		}
+
+		if live {
 			return c.Next()
 		}
 
@@ -216,13 +226,22 @@ func requirePageAuth(rt *env.Runtime) fiber.Handler {
 }
 
 // pageSessionIsLive validates the request's token and, when it names
-// a session, that the session has not been revoked. Same rules as the
-// API path - it shares resolveSession - but reports a plain bool so
-// the caller decides between a redirect and a 401.
-func pageSessionIsLive(c fiber.Ctx, rt *env.Runtime) bool {
-	_, ok := resolveSession(c, rt)
+// a session, that the session has not been revoked and the account is
+// not disabled. Same rules as the API path - it shares resolveSession -
+// but reports a plain bool so the caller decides between a redirect and
+// a 401.
+func pageSessionIsLive(c fiber.Ctx, rt *env.Runtime) (bool, error) {
+	claims, ok, err := resolveSession(c, rt)
+	if err != nil || !ok {
+		return false, err
+	}
 
-	return ok
+	u, err := rt.Store.User.GetByID(c.Context(), claims.UserID)
+	if err != nil {
+		return false, err
+	}
+
+	return u != nil && !u.Disabled, nil
 }
 
 // resolveSession is the one place that turns a request into a
@@ -234,33 +253,41 @@ func pageSessionIsLive(c fiber.Ctx, rt *env.Runtime) bool {
 //
 // ok=false means the caller must reject. claims is returned even then
 // when the token itself parsed, so a caller can log who was refused.
-func resolveSession(c fiber.Ctx, rt *env.Runtime) (claims *authenticator.Claims, ok bool) {
+//
+// err is a session row that could not be READ, which says nothing about
+// the session. Answered as a 401 it signed every console out for the
+// length of a database blip.
+func resolveSession(c fiber.Ctx, rt *env.Runtime) (claims *authenticator.Claims, ok bool, err error) {
 	raw := extractToken(c, rt)
 	if raw == "" {
-		return nil, false
+		return nil, false, nil
 	}
 
-	claims, err := authenticator.ParseToken(
+	claims, perr := authenticator.ParseToken(
 		crypto.DeriveKey(rt.Config.Auth.JWTSecret, crypto.KeySession), raw)
-	if err != nil {
-		return nil, false
+	if perr != nil {
+		return nil, false, nil
 	}
 
 	if claims.SessionID == "" {
-		return claims, false
+		return claims, false, nil
 	}
 
 	now := time.Now().UTC()
 	if _, hit := rt.Sessions.Lookup(claims.SessionID, now); hit {
-		return claims, true
+		return claims, true, nil
 	}
 
 	gen := rt.Sessions.Generation()
 	sess, err := rt.Store.Session.Get(c.Context(), claims.SessionID)
+	if err != nil {
+		return claims, false, fmt.Errorf("read the session: %w", err)
+	}
+
 	// A missing row means the session was purged after expiry, which
 	// is the same answer as revoked: this token is finished.
-	if err != nil || sess == nil || !sess.Active(now) {
-		return claims, false
+	if sess == nil || !sess.Active(now) {
+		return claims, false, nil
 	}
 
 	rt.Sessions.Store(gen, sess.ID, sess.UserID, sess.ExpiresAt, now)
@@ -273,7 +300,7 @@ func resolveSession(c fiber.Ctx, rt *env.Runtime) (claims *authenticator.Claims,
 		}
 	}
 
-	return claims, true
+	return claims, true, nil
 }
 
 // wantsHTML reports whether the caller is a browser navigating, as

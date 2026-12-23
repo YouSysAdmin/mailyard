@@ -31,7 +31,7 @@ func TestASessionTokenWithoutAJTIIsRefused(t *testing.T) {
 
 	app := fiber.New()
 	app.Get("/x", func(c fiber.Ctx) error {
-		if _, ok := resolveSession(c, rt); ok {
+		if _, ok, _ := resolveSession(c, rt); ok {
 			return c.SendString("accepted")
 		}
 
