@@ -195,6 +195,23 @@ type movingBody struct {
 	stall *time.Timer
 }
 
+// movingAnswer is movingBody for the way back: it pushes the timer back
+// each time some of the answer arrives.
+type movingAnswer struct {
+	io.ReadCloser
+	stall *time.Timer
+}
+
+// Read implements io.Reader.
+func (a *movingAnswer) Read(p []byte) (int, error) {
+	n, err := a.ReadCloser.Read(p)
+	if n > 0 {
+		a.stall.Reset(forwardStall)
+	}
+
+	return n, err
+}
+
 // Read implements io.Reader.
 func (b *movingBody) Read(p []byte) (int, error) {
 	n, err := b.left.Read(p)
@@ -227,7 +244,7 @@ func (c *Control) postForward(ctx context.Context, path string, hdr http.Header,
 	ctx, cut := context.WithCancelCause(ctx)
 	defer cut(nil)
 
-	stall := time.AfterFunc(forwardStall, func() { cut(errForwardStalled) })
+	stall := time.AfterFunc(forwardStall, func() { cut(errStalled) })
 	defer stall.Stop()
 
 	client := *c.client()
@@ -235,17 +252,17 @@ func (c *Control) postForward(ctx context.Context, path string, hdr http.Header,
 
 	err = c.send(ctx, &client, path, hdr, int64(len(body)), func() io.ReadCloser {
 		return io.NopCloser(&movingBody{left: bytes.NewReader(body), stall: stall})
-	}, out)
-	if err != nil && errors.Is(context.Cause(ctx), errForwardStalled) {
-		return fmt.Errorf("%s: %w", path, errForwardStalled)
+	}, smallAnswer, out)
+	if err != nil && errors.Is(context.Cause(ctx), errStalled) {
+		return fmt.Errorf("%s: %w", path, errStalled)
 	}
 
 	return err
 }
 
-// errForwardStalled says a forward was cut for not moving, which the
+// errStalled says a transfer was cut for not moving, which the
 // transport reports as a plain cancellation.
-var errForwardStalled = errors.New("the link to the platform stopped moving")
+var errStalled = errors.New("the link to the platform stopped moving")
 
 func (c *Control) postWith(ctx context.Context, client *http.Client, path string, hdr http.Header, in, out any) error {
 	body, err := json.Marshal(in, agentJSON)
@@ -255,13 +272,25 @@ func (c *Control) postWith(ctx context.Context, client *http.Client, path string
 
 	return c.send(ctx, client, path, hdr, int64(len(body)), func() io.ReadCloser {
 		return io.NopCloser(bytes.NewReader(body))
-	}, out)
+	}, smallAnswer, out)
 }
+
+// answerLimit bounds how much of an answer is read, and moving, when
+// set, is pushed back as it arrives.
+type answerLimit struct {
+	bytes  int64
+	moving *time.Timer
+}
+
+// smallAnswer is for every call but a claim. The control plane is
+// trusted, but a proxy in front of it returning a large error page
+// should not become memory.
+var smallAnswer = answerLimit{bytes: 1 << 20}
 
 // send posts one JSON body of size bytes. body opens it from the start,
 // and is asked again when the transport has to repeat the request.
 func (c *Control) send(ctx context.Context, client *http.Client, path string, hdr http.Header,
-	size int64, body func() io.ReadCloser, out any) error {
+	size int64, body func() io.ReadCloser, limit answerLimit, out any) error {
 	url := strings.TrimSuffix(c.BaseURL, "/") + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body())
 	if err != nil {
@@ -283,15 +312,28 @@ func (c *Control) send(ctx context.Context, client *http.Client, path string, hd
 
 	defer func() { _ = resp.Body.Close() }()
 
-	// Bounded read: the control plane is trusted, but a proxy in front
-	// of it returning a large error page should not become memory.
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	answer := resp.Body
+	if limit.moving != nil {
+		limit.moving.Reset(forwardStall)
+		answer = &movingAnswer{ReadCloser: resp.Body, stall: limit.moving}
+	}
+
+	ok := resp.StatusCode >= 200 && resp.StatusCode < 300
+	if !ok {
+		limit.bytes = smallAnswer.bytes
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(answer, limit.bytes+1))
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if !ok {
 		return &ControlError{Path: path, Status: resp.StatusCode, Body: strings.TrimSpace(string(raw))}
+	}
+
+	if int64(len(raw)) > limit.bytes {
+		return fmt.Errorf("%s: the answer is larger than %d bytes", path, limit.bytes)
 	}
 
 	if out == nil {
@@ -508,23 +550,49 @@ type claimRes struct {
 // 30-second timeout, and an empty claim parks on the platform for up to
 // the same 30 seconds - so every quiet poll lost the race and read as
 // "context deadline exceeded" while the platform was doing exactly what
-// it was asked. The deadline here is the wait plus room for the batch
-// itself to travel, and the response can be tens of megabytes.
+// it was asked. Nor does it carry a deadline sized for a fast link. The
+// answer is whole messages, and the platform hands the same ones out
+// again until they arrive, so a batch cut on the way would be cut the
+// same way every time. It is given up when it stops moving, and at the
+// longest the platform goes on writing it.
 func (c *Control) Claim(ctx context.Context, nodeID, token string, max int, wait time.Duration, holding []string) ([]ClaimedMessage, error) {
-	client := c.HTTP
-	if client == nil {
-		client = &http.Client{Timeout: wait + 60*time.Second}
+	const path = "/api/relay-nodes/claim"
+
+	body, err := json.Marshal(claimReq{
+		NodeID: nodeID, Token: token, Max: max, WaitSeconds: int(wait.Seconds()), Holding: holding,
+	}, agentJSON)
+	if err != nil {
+		return nil, err
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, wait+60*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, wait+nodemodel.LongestTransfer)
 	defer cancel()
 
+	ctx, cut := context.WithCancelCause(ctx)
+	defer cut(nil)
+
+	// The wait is silent, so until the answer starts the timer covers it.
+	stall := time.AfterFunc(wait+forwardStall, func() { cut(errStalled) })
+	defer stall.Stop()
+
+	client := *c.client()
+	client.Timeout = 0
+
 	var out claimRes
-	if err := c.postWith(ctx, client, "/api/relay-nodes/claim", nil, claimReq{
-		NodeID: nodeID, Token: token, Max: max, WaitSeconds: int(wait.Seconds()), Holding: holding,
-	}, &out); err != nil {
+	err = c.send(ctx, &client, path, nil, int64(len(body)), func() io.ReadCloser {
+		return io.NopCloser(bytes.NewReader(body))
+	}, answerLimit{bytes: maxClaimAnswer, moving: stall}, &out)
+	if err != nil {
+		if errors.Is(context.Cause(ctx), errStalled) {
+			return nil, fmt.Errorf("%s: %w", path, errStalled)
+		}
+
 		return nil, err
 	}
 
 	return out.Messages, nil
 }
+
+// maxClaimAnswer bounds one claim answer. Far above what the platform
+// sends, which is a batch of a few megabytes or one message of any size.
+const maxClaimAnswer = 256 << 20

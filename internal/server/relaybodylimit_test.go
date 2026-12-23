@@ -154,3 +154,22 @@ func TestAVerifiedForwardMayTakeAsLongAsItsSizeNeeds(t *testing.T) {
 		t.Errorf("%d bytes get %s", size, got)
 	}
 }
+
+// The answer to a claim is whole messages on that same slow link, and
+// the platform must not hang up on it first. Nothing else gets longer.
+func TestAClaimAnswerMayTakeAsLongAsATransfer(t *testing.T) {
+	hook := perRequestLimits(func(*fasthttp.RequestHeader) bool { return false }, true)
+	for uri, want := range map[string]time.Duration{
+		relayClaimPath:            nodemodel.LongestTransfer,
+		relayInboundPath:          0,
+		"/api/v1/emails":          0,
+		relayClaimPath + "/../me": 0,
+	} {
+		var h fasthttp.RequestHeader
+		h.SetMethod(fiber.MethodPost)
+		h.SetRequestURI(uri)
+		if got := hook(&h).WriteTimeout; got != want {
+			t.Errorf("%s: write timeout %s, want %s", uri, got, want)
+		}
+	}
+}

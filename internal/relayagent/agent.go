@@ -383,12 +383,25 @@ func (a *Agent) reportLoop(ctx context.Context) {
 	}
 }
 
+// outcomeBatch is how many outcomes one report carries.
+const outcomeBatch = 200
+
+// flushOutcomes reports everything pending, a batch at a time. All of
+// it, because one batch per tick is less than a busy node delivers, and
+// what is left over only grows.
 func (a *Agent) flushOutcomes(ctx context.Context) {
-	keys, blobs, err := a.spool.Outcomes(200)
+	for ctx.Err() == nil && a.flushBatch(ctx) {
+	}
+}
+
+// flushBatch reports one batch and says whether to go on with the next:
+// there may be more, and this one went through.
+func (a *Agent) flushBatch(ctx context.Context) bool {
+	keys, blobs, err := a.spool.Outcomes(outcomeBatch)
 	if err != nil {
 		a.log.Error("relay node: could not read pending outcomes", "err", err)
 
-		return
+		return false
 	}
 
 	pending := make([]pendingOutcome, 0, len(blobs))
@@ -411,14 +424,16 @@ func (a *Agent) flushOutcomes(ctx context.Context) {
 		a.log.Error("relay node: dropping unreadable outcomes", "count", len(unreadable))
 		if err := a.spool.RemoveOutcomes(unreadable); err != nil {
 			a.log.Error("relay node: could not clear unreadable outcomes", "err", err)
+
+			return false
 		}
 	}
 
-	if len(pending) == 0 {
-		return
+	if len(pending) > 0 && !a.reportOutcomes(ctx, pending) {
+		return false
 	}
 
-	a.reportOutcomes(ctx, pending)
+	return len(keys) == outcomeBatch
 }
 
 // pendingOutcome is one stored outcome and the key it is stored under.
@@ -432,8 +447,9 @@ type pendingOutcome struct {
 // A refusal of the BATCH - too large, or one entry it cannot read - is
 // not a refusal of every outcome in it, so the batch is halved until
 // what is refused is a single outcome, and only that one is dropped.
-// Reports false when the platform is not answering and the rest should
-// wait for the next tick.
+// Reports false when the rest should wait for the next tick: the
+// platform is not answering, or the spool will not let go of what was
+// reported, and reading on would report the same batch in a loop.
 func (a *Agent) reportOutcomes(ctx context.Context, pending []pendingOutcome) bool {
 	keys := make([]string, 0, len(pending))
 	outcomes := make([]ReportOutcome, 0, len(pending))
@@ -464,6 +480,8 @@ func (a *Agent) reportOutcomes(ctx context.Context, pending []pendingOutcome) bo
 			"count", len(outcomes), "email_id", outcomes[0].EmailID, "err", err)
 		if derr := a.spool.RemoveOutcomes(keys); derr != nil {
 			a.log.Error("relay node: could not clear refused outcomes", "err", derr)
+
+			return false
 		}
 
 		return true
@@ -474,7 +492,7 @@ func (a *Agent) reportOutcomes(ctx context.Context, pending []pendingOutcome) bo
 	if err := a.spool.RemoveOutcomes(keys); err != nil {
 		a.log.Error("relay node: could not clear reported outcomes", "err", err)
 
-		return true
+		return false
 	}
 
 	a.log.Info("relay node: reported outcomes", "count", len(outcomes))

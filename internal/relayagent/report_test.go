@@ -130,3 +130,21 @@ func TestAnUnreachablePlatformKeepsTheOutcomes(t *testing.T) {
 		t.Errorf("%d outcomes pending, want 1", n)
 	}
 }
+
+// A node that delivers faster than one batch per tick has to clear the
+// rest in the same pass, or the reports fall behind for good.
+func TestABacklogOfOutcomesIsReportedInOnePass(t *testing.T) {
+	const outcomes = 2*outcomeBatch + 7
+
+	ctrl, taken := reportPlane(t, 1<<20, "")
+	a := testAgent(t, ctrl)
+	for i := range outcomes {
+		a.recordOutcome(t.Context(), Outcome{EmailID: ids.New(), Recipient: fmt.Sprintf("u%d@x.test", i), Delivered: true})
+	}
+
+	a.flushOutcomes(t.Context())
+
+	if n := pendingOutcomes(t, a); n != 0 || len(taken) != outcomes {
+		t.Errorf("the platform heard of %d of %d outcomes, %d still pending", len(taken), outcomes, n)
+	}
+}

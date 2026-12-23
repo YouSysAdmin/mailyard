@@ -200,7 +200,7 @@ path as one that arrived over SMTP.
 
 The control channel is ordinary HTTPS and honours `HTTPS_PROXY`, so a pull node needs no inbound port at all.
 
-Three things to know:
+What to know:
 
 - **The platform decides who holds a message.** While an assignment stands the email row is `processing` and belongs to
   that node. The node says on every claim which messages it still has, which keeps the assignment alive. A node that
@@ -209,6 +209,10 @@ Three things to know:
   and the messages go to the next server in the group, the same failover a refused dial gets.
 - **Claiming is safe to repeat.** A claim changes nothing on the platform: a node that fetched a batch and crashed
   before writing it gets the same batch again. What ends an assignment is the node's report, recipient by recipient.
+- **A claim is given the time its size needs.** One hands over up to 8 MiB of mail, or a single larger message, and a
+  slow link may take up to half an hour over it as long as bytes keep moving. The assignments in it, and those the node
+  already holds, last at least that long. A reverse proxy in front of the platform has a limit of its own, so raise its
+  response timeout to match if large mail never reaches the node.
 - **A report finishes the message.** Every recipient delivered or refused is what turns the row `sent` or `failed`, and
   every hook a worker-delivered message fires - webhooks, the live feed, campaign status, contact tallies - fires from
   that report.
@@ -410,6 +414,6 @@ Platform side, for pull nodes:
 
 | Key                          | Default |                                                                                                         |
 |------------------------------|---------|---------------------------------------------------------------------------------------------------------|
-| `relay_nodes.assignment_ttl` | `5m`    | How long an assignment stands without the node claiming it, before the message goes to the next server. |
+| `relay_nodes.assignment_ttl` | `5m`    | How long an assignment stands without the node claiming it, before the message goes to the next server. A large claim adds the time it takes to arrive. |
 | `relay_nodes.claim_max`      | `20`    | Messages handed over per claim.                                                                         |
 | `relay_nodes.claim_wait_max` | `30s`   | How long a claim may park waiting for an assignment.                                                    |

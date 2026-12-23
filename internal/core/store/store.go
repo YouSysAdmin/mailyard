@@ -659,6 +659,7 @@ type RelayNodeStore interface {
 	// ListAssigned is what the node claims, GetAssignment answers a
 	// report, UpdateAssignment narrows the outstanding recipients,
 	// ExtendAssignments is the node saying it still holds them,
+	// ExtendTransfer gives a batch time to cross a slow link,
 	// ExpiredAssignments is what the sweep takes back, and
 	// DeleteAssignment ends one. The email row stays processing for
 	// the life of the assignment.
@@ -667,6 +668,7 @@ type RelayNodeStore interface {
 	GetAssignment(ctx context.Context, nodeID, emailID string) (*relaynode.Assignment, error)
 	UpdateAssignment(ctx context.Context, nodeID, emailID string, recipients []string, delivered int, expires time.Time) error
 	ExtendAssignments(ctx context.Context, nodeID string, emailIDs []string, expires time.Time) error
+	ExtendTransfer(ctx context.Context, nodeID string, emailIDs []string, window time.Duration) error
 	ExpiredAssignments(ctx context.Context, now time.Time, limit int) ([]*relaynode.Assignment, error)
 	DeleteAssignment(ctx context.Context, nodeID, emailID string) (bool, error)
 	Delete(ctx context.Context, id string) error

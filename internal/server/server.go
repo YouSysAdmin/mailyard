@@ -254,6 +254,9 @@ const apiBodyLimit = 8 * 1024 * 1024
 // baseBodyLimit.
 const relayInboundPath = "/api/relay-nodes/inbound"
 
+// relayClaimPath is where a pull node fetches its mail.
+const relayClaimPath = "/api/relay-nodes/claim"
+
 // LargeBodyPaths are the routes whose body may legitimately be as big
 // as the server's limit (bodyLimitFor): attachments travel inside the
 // JSON, base64 encoded, and a relay node forwards a whole received
@@ -328,6 +331,12 @@ func perRequestLimits(verified func(*fasthttp.RequestHeader) bool,
 
 		if isStreamingPath(uri) {
 			cfg.WriteTimeout = streamWriteTimeout
+		}
+
+		// The answer to a claim is whole messages, going to that same
+		// slow link. How large it will be is not known yet.
+		if relayNodes && normalizePath(uri) == relayClaimPath {
+			cfg.WriteTimeout = nodemodel.LongestTransfer
 		}
 
 		return cfg

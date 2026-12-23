@@ -289,6 +289,22 @@ func (s *Store) ExtendAssignments(ctx context.Context, nodeID string, emailIDs [
 	return err
 }
 
+// ExtendTransfer lets the named messages stand for at least window from
+// when they were assigned. Never shortens an expiry.
+func (s *Store) ExtendTransfer(ctx context.Context, nodeID string, emailIDs []string, window time.Duration) error {
+	if len(emailIDs) == 0 {
+		return nil
+	}
+
+	_, err := s.Exec(ctx, `
+        UPDATE relay_assignments
+        SET expires_at = GREATEST(expires_at, created_at + make_interval(secs => ?))
+        WHERE node_id = ? AND email_id = ANY(?::uuid[])
+    `, window.Seconds(), nodeID, emailIDs)
+
+	return err
+}
+
 // DeleteAssignment forgets one message's assignment - on finalize, or
 // on a requeue after expiry. Scoped to the node for the reason
 // UpdateAssignment is, and reports whether a row went, so a caller that

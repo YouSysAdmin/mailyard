@@ -80,6 +80,18 @@ func TestAnAssignmentLivesAsLongAsTheNodeClaimsIt(t *testing.T) {
 		t.Fatalf("expired although extended: %+v", exp)
 	}
 
+	// A transfer counts from when the message was assigned. It moves the
+	// expiry out and never in, however often it is asked for.
+	for _, window := range []time.Duration{90 * time.Minute, time.Minute, 90 * time.Minute} {
+		if err := s.ExtendTransfer(ctx, nodeID, []string{emailID}, window); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if exp, _ := s.ExpiredAssignments(ctx, now.Add(80*time.Minute), 10); len(exp) != 0 {
+		t.Fatalf("expired in the middle of its transfer: %+v", exp)
+	}
+
 	// Past the extension the sweep sees it, without the bytes.
 	exp, err := s.ExpiredAssignments(ctx, now.Add(2*time.Hour), 10)
 	if err != nil || len(exp) != 1 || exp[0].EmailID != emailID || len(exp[0].Raw) != 0 {

@@ -188,6 +188,7 @@ func (h *Handler) Claim(c fiber.Ctx) error {
 	// at the attachment ceiling is a response nobody meant to send. At
 	// least one always goes, whatever its size.
 	out := claimOutput{Messages: make([]claimedMessage, 0, len(assigned))}
+	handed := make([]string, 0, len(assigned))
 	var total int
 	for _, a := range assigned {
 		if len(out.Messages) > 0 && total+len(a.Raw) > claimMaxBytes {
@@ -195,12 +196,30 @@ func (h *Handler) Claim(c fiber.Ctx) error {
 		}
 
 		total += len(a.Raw)
+		handed = append(handed, a.EmailID)
 		out.Messages = append(out.Messages, claimedMessage{
 			ID:           a.EmailID,
 			EnvelopeFrom: a.EnvelopeFrom,
 			Recipients:   a.Recipients,
 			RawB64:       base64.StdEncoding.EncodeToString(a.Raw),
 		})
+	}
+
+	// Taking the batch may outlast an assignment, and an expired one goes
+	// back to the queue while the node is still receiving it. So the
+	// messages in it are given the length of the transfer, counted from
+	// when they were assigned and not from now: a node that never manages
+	// to take one must not keep it from the next server for good. The
+	// ones it already holds it cannot name again until this is over.
+	if wire := base64.StdEncoding.EncodedLen(total); wire > quickClaim {
+		window := cfg.AssignmentTTL + nodemodel.ForwardWindow(int64(wire))
+		if err := h.Runtime.Store.RelayNode.ExtendTransfer(ctx, node.ID, handed, window); err != nil {
+			return response.Internal(c, err)
+		}
+
+		if err := h.Runtime.Store.RelayNode.ExtendAssignments(ctx, node.ID, in.Holding, time.Now().UTC().Add(window)); err != nil {
+			return response.Internal(c, err)
+		}
 	}
 
 	return response.Success(c, out)
@@ -211,8 +230,13 @@ func (h *Handler) Claim(c fiber.Ctx) error {
 // nothing else.
 const bellPoll = 5 * time.Second
 
-// claimMaxBytes bounds one claim response.
-const claimMaxBytes = 32 * 1024 * 1024
+// claimMaxBytes bounds one claim response. A batch arrives whole or not
+// at all, so on a link that drops now and then a smaller one gets
+// through where a larger one starts over.
+const claimMaxBytes = 8 * 1024 * 1024
+
+// quickClaim is an answer small enough to arrive within any assignment.
+const quickClaim = 1 << 20
 
 // parkedClaims is the claim parked right now for each node, on this
 // process. Per process is enough: the limiter in front is per address,
