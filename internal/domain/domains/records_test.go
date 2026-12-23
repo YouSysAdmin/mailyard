@@ -4,7 +4,9 @@ package domains
 
 import (
 	"context"
+	"net"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -130,7 +132,11 @@ func TestARotationPublishesBesideAndCutsOverWhenSeen(t *testing.T) {
 	}
 	lookup := func(_ context.Context, name string) ([]string, error) { return published[name], nil }
 
-	res := CheckAll(t.Context(), lookup, d)
+	res, err := CheckAll(t.Context(), lookup, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	if !res.DKIM || res.DKIMNext {
 		t.Fatalf("before publishing: dkim=%v next=%v", res.DKIM, res.DKIMNext)
 	}
@@ -140,7 +146,11 @@ func TestARotationPublishesBesideAndCutsOverWhenSeen(t *testing.T) {
 	}
 
 	published["mailyard2._domainkey.example.com"] = []string{"v=DKIM1; k=rsa; p=NEWKEY"}
-	res = CheckAll(t.Context(), lookup, d)
+	res, err = CheckAll(t.Context(), lookup, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	if !res.DKIMNext {
 		t.Fatal("published new record not seen")
 	}
@@ -152,5 +162,39 @@ func TestARotationPublishesBesideAndCutsOverWhenSeen(t *testing.T) {
 	if d.DKIMSelector != "mailyard2" || d.DKIMPrivateKey != "new-pem" || d.DKIMPublicKey != "NEWKEY" || d.Rotating() {
 		t.Errorf("after cutover: selector=%q key=%q public=%q rotating=%v",
 			d.DKIMSelector, d.DKIMPrivateKey, d.DKIMPublicKey, d.Rotating())
+	}
+}
+
+// A resolver that does not answer says nothing about the records. The
+// optional ones keep their last result, and ownership is reported
+// upwards instead of taking the domain away.
+func TestNoAnswerIsNotAMissingRecord(t *testing.T) {
+	silent := func(hosts ...string) LookupTXT {
+		return func(_ context.Context, name string) ([]string, error) {
+			if len(hosts) == 0 || slices.Contains(hosts, name) {
+				return nil, &net.DNSError{Err: "server misbehaving", Name: name, IsTemporary: true}
+			}
+
+			if name == "example.com" {
+				return []string{"mailyard-verification=tok"}, nil
+			}
+
+			return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+		}
+	}
+
+	d := sample()
+	d.SPFVerified, d.DKIMVerified, d.DMARCVerified = true, true, true
+	if _, err := CheckAll(t.Context(), silent(), d); err == nil {
+		t.Error("ownership was decided with no answer from dns")
+	}
+
+	res, err := CheckAll(t.Context(), silent("_dmarc.example.com"), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := (CheckResult{Ownership: true, DMARC: true}); res != want {
+		t.Errorf("result = %+v, want %+v: DMARC kept, SPF and DKIM really gone", res, want)
 	}
 }

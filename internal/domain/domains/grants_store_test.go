@@ -191,6 +191,7 @@ func TestTheGrantsEndpoint(t *testing.T) {
 		}
 
 		b, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
 
 		return res.StatusCode, string(b)
 	}
@@ -365,6 +366,8 @@ func TestClaimingInsideAnotherProjectsZoneIsRefused(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+
+		_ = res.Body.Close()
 
 		return res.StatusCode
 	}

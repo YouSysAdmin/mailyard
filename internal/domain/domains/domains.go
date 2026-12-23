@@ -614,21 +614,22 @@ func DefaultLookupTXT(ctx context.Context, name string) ([]string, error) {
 }
 
 // CheckOwnership reports whether the domain's apex TXT records
-// contain the expected mailyard-verification token.
-func CheckOwnership(ctx context.Context, lookup LookupTXT, d *dmodel.Domain) bool {
-	records, err := lookup(ctx, d.Domain)
+// contain the expected mailyard-verification token. An error means DNS
+// did not say.
+func CheckOwnership(ctx context.Context, lookup LookupTXT, d *dmodel.Domain) (bool, error) {
+	records, err := recordsAt(ctx, lookup, d.Domain)
 	if err != nil {
-		return false
+		return false, err
 	}
 
 	want := d.TXTRecordValue()
 	for _, txt := range records {
 		if strings.TrimSpace(txt) == want {
-			return true
+			return true, nil
 		}
 	}
 
-	return false
+	return false, nil
 }
 
 // Handler owns the /api/domains surface.
@@ -772,7 +773,17 @@ func (h *Handler) Verify(c fiber.Ctx) error {
 	ctx, cancel := context.WithTimeout(c.Context(), 20*time.Second)
 	defer cancel()
 
-	res := CheckAll(ctx, h.lookup(), d)
+	// No answer is not a missing record. Read as one, a resolver that
+	// was down for a minute took a working domain away from the project,
+	// and its queued mail failed for good.
+	res, err := CheckAll(ctx, h.lookup(), d)
+	if err != nil {
+		slog.Warn("domains: verify got no answer from dns",
+			"domain", d.Domain, "project_id", d.ProjectID, "err", err)
+
+		return response.Unavailable(c, "DNS did not answer for this domain, so nothing was changed. Try again in a few minutes")
+	}
+
 	now := time.Now().UTC()
 
 	// Mint the signing key the moment ownership is proven, not when

@@ -178,7 +178,8 @@ POST /api/v1/domains/:id/verify
 ```
 
 Runs all four checks live and stores the outcome. Safe to call repeatedly: a record that disappears un-verifies again on
-the next run. On the first pass where ownership succeeds, the DKIM keypair is generated.
+the next run. No answer is not a missing record: when DNS cannot be reached for the ownership record the request answers
+`503` and changes nothing, and any other record keeps the result of the last run. On the first pass where ownership succeeds, the DKIM keypair is generated.
 
 ```json
 {

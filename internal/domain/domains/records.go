@@ -4,6 +4,8 @@ package domains
 
 import (
 	"context"
+	"errors"
+	"net"
 	"strings"
 
 	"github.com/yousysadmin/mailyard/internal/core/dkim"
@@ -44,6 +46,10 @@ type CheckResult struct {
 
 // CheckAll runs every DNS check for a domain.
 //
+// A check DNS did not answer keeps what the last pass found, since no
+// answer is not a missing record. For ownership that is the caller's to
+// refuse, so there the error comes back.
+//
 // The four are independent and none of them gates the others. In
 // particular ownership is what governs whether the domain works at
 // all - sending and inbound routing both key off it - while SPF,
@@ -51,14 +57,43 @@ type CheckResult struct {
 // them separately is the point: an operator with a verified domain and
 // no DMARC record should see exactly that, not a single opaque
 // "unverified".
-func CheckAll(ctx context.Context, lookup LookupTXT, d *dmodel.Domain) CheckResult {
-	return CheckResult{
-		Ownership: CheckOwnership(ctx, lookup, d),
-		SPF:       CheckSPF(ctx, lookup, d.Domain),
-		DKIM:      CheckDKIM(ctx, lookup, d),
-		DMARC:     CheckDMARC(ctx, lookup, d.Domain),
-		DKIMNext:  d.Rotating() && publishedKey(ctx, lookup, d.Domain, d.DKIMNextSelector, d.DKIMNextPublicKey),
+func CheckAll(ctx context.Context, lookup LookupTXT, d *dmodel.Domain) (CheckResult, error) {
+	owned, err := CheckOwnership(ctx, lookup, d)
+	if err != nil {
+		return CheckResult{}, err
 	}
+
+	res := CheckResult{Ownership: owned}
+	if res.SPF, err = CheckSPF(ctx, lookup, d.Domain); err != nil {
+		res.SPF = d.SPFVerified
+	}
+
+	if res.DKIM, err = CheckDKIM(ctx, lookup, d); err != nil {
+		res.DKIM = d.DKIMVerified
+	}
+
+	if res.DMARC, err = CheckDMARC(ctx, lookup, d.Domain); err != nil {
+		res.DMARC = d.DMARCVerified
+	}
+
+	// A rotation waits for a yes, so here no answer is a no.
+	if d.Rotating() {
+		res.DKIMNext, _ = publishedKey(ctx, lookup, d.Domain, d.DKIMNextSelector, d.DKIMNextPublicKey)
+	}
+
+	return res, nil
+}
+
+// recordsAt looks up the TXT records of a name. A name that is not there
+// has none, which is an answer. Any other failure is an error: the
+// records may well be published.
+func recordsAt(ctx context.Context, lookup LookupTXT, name string) ([]string, error) {
+	records, err := lookup(ctx, name)
+	if dnsErr, ok := errors.AsType[*net.DNSError](err); ok && dnsErr.IsNotFound {
+		return nil, nil
+	}
+
+	return records, err
 }
 
 // CheckSPF reports whether the apex publishes an SPF record.
@@ -70,19 +105,19 @@ func CheckAll(ctx context.Context, lookup LookupTXT, d *dmodel.Domain) CheckResu
 // mechanism set to answer "would this pass" needs the sending IP,
 // which is not known until a message is on the wire. Claiming more
 // than presence would be a check that lies.
-func CheckSPF(ctx context.Context, lookup LookupTXT, name string) bool {
-	records, err := lookup(ctx, name)
+func CheckSPF(ctx context.Context, lookup LookupTXT, name string) (bool, error) {
+	records, err := recordsAt(ctx, lookup, name)
 	if err != nil {
-		return false
+		return false, err
 	}
 
 	for _, txt := range records {
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(txt)), "v=spf1") {
-			return true
+			return true, nil
 		}
 	}
 
-	return false
+	return false, nil
 }
 
 // CheckDKIM reports whether the published key at the domain's
@@ -93,28 +128,28 @@ func CheckSPF(ctx context.Context, lookup LookupTXT, name string) bool {
 // regenerated, parses perfectly and verifies nothing - reporting that
 // as success would be worse than reporting nothing, because the
 // operator would stop looking.
-func CheckDKIM(ctx context.Context, lookup LookupTXT, d *dmodel.Domain) bool {
+func CheckDKIM(ctx context.Context, lookup LookupTXT, d *dmodel.Domain) (bool, error) {
 	return publishedKey(ctx, lookup, d.Domain, d.DKIMSelector, d.DKIMPublicKey)
 }
 
 // publishedKey reports whether the record at selector carries public.
-func publishedKey(ctx context.Context, lookup LookupTXT, name, selector, public string) bool {
+func publishedKey(ctx context.Context, lookup LookupTXT, name, selector, public string) (bool, error) {
 	if public == "" || selector == "" {
-		return false
+		return false, nil
 	}
 
-	records, err := lookup(ctx, dkim.TXTHost(selector, name))
+	records, err := recordsAt(ctx, lookup, dkim.TXTHost(selector, name))
 	if err != nil {
-		return false
+		return false, err
 	}
 
 	for _, txt := range records {
 		if published := dkimPublicKeyOf(txt); published != "" && published == public {
-			return true
+			return true, nil
 		}
 	}
 
-	return false
+	return false, nil
 }
 
 // dkimPublicKeyOf pulls the p= tag out of a DKIM record.
@@ -143,19 +178,19 @@ func dkimPublicKeyOf(txt string) string {
 }
 
 // CheckDMARC reports whether _dmarc.<domain> publishes a policy.
-func CheckDMARC(ctx context.Context, lookup LookupTXT, name string) bool {
-	records, err := lookup(ctx, "_dmarc."+name)
+func CheckDMARC(ctx context.Context, lookup LookupTXT, name string) (bool, error) {
+	records, err := recordsAt(ctx, lookup, "_dmarc."+name)
 	if err != nil {
-		return false
+		return false, err
 	}
 
 	for _, txt := range records {
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(txt)), "v=dmarc1") {
-			return true
+			return true, nil
 		}
 	}
 
-	return false
+	return false, nil
 }
 
 // Records lists every DNS entry for a domain with its current state,
