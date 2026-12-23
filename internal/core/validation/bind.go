@@ -77,6 +77,10 @@ func decodeOnto[T any](body []byte, base T) (T, error) {
 		return base, decodeError(reflect.TypeFor[T](), err)
 	}
 
+	if err := refuseNUL(reflect.TypeFor[T](), body); err != nil {
+		return base, err
+	}
+
 	if err := NormalizeAndValidate(&base); err != nil {
 		return base, err
 	}

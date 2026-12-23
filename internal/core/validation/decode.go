@@ -3,9 +3,11 @@
 package validation
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"reflect"
 	"strconv"
 	"strings"
@@ -53,6 +55,36 @@ func decodeError(t reflect.Type, err error) *DecodeError {
 	}
 
 	return &DecodeError{Rule: "json", Message: "Request body is not valid JSON", Err: err}
+}
+
+// refuseNUL refuses a body with a NUL in any string of it, naming the
+// field. JSON can spell one and Postgres stores it in no text column, so
+// it reached the statement and came back as a server error.
+//
+// A NUL has one spelling in JSON, so a body without it is not read a
+// second time.
+func refuseNUL(t reflect.Type, body []byte) error {
+	if !bytes.Contains(body, []byte(`\u0000`)) {
+		return nil
+	}
+
+	dec := jsontext.NewDecoder(bytes.NewReader(body))
+	for {
+		tok, err := dec.ReadToken()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+
+		if err != nil {
+			return decodeError(t, err)
+		}
+
+		if tok.Kind() == '"' && strings.Contains(tok.String(), "\x00") {
+			field := pointerField(t, string(dec.StackPointer()))
+
+			return &DecodeError{Field: field, Rule: "nul", Message: friendlyField(field) + " must not contain a NUL character"}
+		}
+	}
 }
 
 // pointerField names the field a JSON pointer lands on the way the

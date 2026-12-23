@@ -50,6 +50,8 @@ func TestAnIDThatCannotBeAUUIDIsNotFound(t *testing.T) {
 		// A duplicate that slipped past a handler's own check.
 		{"a unique key violation", fmt.Errorf("create domain: %w", &pgconn.PgError{Code: "23505", ConstraintName: "domains_name_key"}),
 			fiber.StatusConflict, `{"error":"a resource with the same unique value already exists"}`},
+		{"text Postgres will not store", fmt.Errorf("list emails: %w", &pgconn.PgError{Code: "22021"}),
+			fiber.StatusBadRequest, `{"error":"the request contains a character that cannot be stored"}`},
 		{"a foreign key violation", &pgconn.PgError{Code: "23503"},
 			fiber.StatusInternalServerError, `{"error":"internal server error"}`},
 	}

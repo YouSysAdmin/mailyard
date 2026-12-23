@@ -27,6 +27,7 @@ package partition
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -305,7 +306,7 @@ func (m *Maintainer) DropSpent(ctx context.Context, before time.Time) ([]string,
 			return dropped, err
 		}
 
-		ok, err := m.dropOne(ctx, p.name)
+		ok, err := m.drop(ctx, p.name)
 		if err != nil {
 			return dropped, err
 		}
@@ -321,16 +322,70 @@ func (m *Maintainer) DropSpent(ctx context.Context, before time.Time) ([]string,
 	return dropped, nil
 }
 
+// dropTries and dropPause are how often a drop asks for its locks and
+// how long it stays out of the way in between.
+const (
+	dropTries = 10
+	dropPause = time.Second
+)
+
+// drop drops one partition, trying again while the locks are held by
+// somebody else. One that stays busy is kept for the next run.
+func (m *Maintainer) drop(ctx context.Context, name string) (bool, error) {
+	for try := 1; ; try++ {
+		ok, err := m.dropOne(ctx, name)
+		if !errors.Is(err, errLocked) {
+			return ok, err
+		}
+
+		if try == dropTries {
+			m.Log.Info("partition kept, could not lock it promptly", "table", name)
+
+			return false, nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(dropPause):
+		}
+	}
+}
+
+// errLocked says a drop could not have its locks at once.
+var errLocked = errors.New("the partition is in use")
+
 // dropOne checks and drops one partition inside a single transaction
-// holding an ACCESS EXCLUSIVE lock, reporting whether the drop
-// happened.
+// holding ACCESS EXCLUSIVE locks, reporting whether the drop happened.
 //
 // One transaction, because as two independent statements a row could
 // return to the queue between the check and the DROP - a console Reset
 // of an old failed message, an insert carrying a caller-set old
 // created_at - and the DROP would take it along, silently cancelling a
 // send. The lock is what makes the check and the drop one decision.
+//
+// emails is locked before the partition, the order every query takes
+// them in. The other way round, a query holding emails and waiting for
+// the partition met a DROP holding the partition and waiting for emails,
+// and Postgres failed one of the two. DROP goes on to lock projects,
+// which emails refers to, and a query may hold that first, so the wait
+// for any lock also has to end before deadlock_timeout (a second) makes
+// Postgres choose. It is short for another reason: every statement on
+// emails queues behind a lock this one is waiting for.
 func (m *Maintainer) dropOne(ctx context.Context, name string) (bool, error) {
+	// Asked first on its own, since a partition kept for its mail is
+	// asked about on every run and need not stop anybody.
+	busy, err := m.hasInFlight(ctx, m.DB, name)
+	if err != nil {
+		return false, lockFailure(err, "check partition "+name)
+	}
+
+	if busy {
+		m.Log.Info("partition kept, it still holds in-flight mail", "table", name)
+
+		return false, nil
+	}
+
 	tx, err := m.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -338,36 +393,20 @@ func (m *Maintainer) dropOne(ctx context.Context, name string) (bool, error) {
 
 	defer func() { _ = tx.Rollback() }()
 
-	// Bounded, so the sweep never parks behind somebody's long
-	// transaction - a partition that cannot be locked promptly is
-	// simply kept until the next run.
-	if _, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout = '5s'`); err != nil {
+	if _, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout = '500ms'`); err != nil {
 		return false, err
+	}
+
+	if _, err := tx.ExecContext(ctx, `LOCK TABLE ONLY emails IN ACCESS EXCLUSIVE MODE`); err != nil {
+		return false, lockFailure(err, "lock emails")
 	}
 
 	//sqlconst:allow the name comes from pg_class, and is validated by mustBeSafeName
 	if _, err := tx.ExecContext(ctx, `LOCK TABLE `+name+` IN ACCESS EXCLUSIVE MODE`); err != nil {
-		switch database.SQLState(err) {
-		case "42P01":
-			// Undefined table: another node's sweep won the race, which
-			// is the outcome this one wanted. Every worker runs this job
-			// on the same schedule, so converging silently here is what
-			// DROP IF EXISTS did for the statement this replaces.
-			return false, nil
-		case "55P03", "57014":
-			// The lock timed out (lock_not_available, or the timeout
-			// cancelling the statement). Kept for this sweep, the next
-			// one retries.
-			m.Log.Info("partition kept, could not lock it promptly", "table", name)
-
-			return false, nil
-		}
-
-		return false, fmt.Errorf("lock partition %s: %w", name, err)
+		return false, lockFailure(err, "lock partition "+name)
 	}
 
-	busy, err := m.hasInFlight(ctx, tx, name)
-	if err != nil {
+	if busy, err = m.hasInFlight(ctx, tx, name); err != nil {
 		return false, err
 	}
 
@@ -379,10 +418,28 @@ func (m *Maintainer) dropOne(ctx context.Context, name string) (bool, error) {
 
 	//sqlconst:allow the name comes from pg_class, and is validated by mustBeSafeName
 	if _, err := tx.ExecContext(ctx, `DROP TABLE `+name); err != nil {
-		return false, fmt.Errorf("drop partition %s: %w", name, err)
+		return false, lockFailure(err, "drop partition "+name)
 	}
 
 	return true, tx.Commit()
+}
+
+// lockFailure reads the error of a statement that takes a lock.
+func lockFailure(err error, doing string) error {
+	switch database.SQLState(err) {
+	case "42P01":
+		// Undefined table: another node's sweep won the race, which is
+		// the outcome this one wanted. Every worker runs this job on the
+		// same schedule.
+		return nil
+	case "55P03", "57014", "40P01":
+		// The lock timed out (lock_not_available, or the timeout
+		// cancelling the statement), or Postgres broke a deadlock by
+		// ending this side of it.
+		return errLocked
+	}
+
+	return fmt.Errorf("%s: %w", doing, err)
 }
 
 type rangePartition struct {

@@ -1018,13 +1018,15 @@ type BounceStore interface {
 	DeleteByEmail(ctx context.Context, projID, email string) (int, error)
 }
 
-// SubscriberStore persists the marketing audience. ListPage is the
-// stable iterator dynamic segments evaluate over.
+// SubscriberStore persists the marketing audience. Each is what dynamic
+// segments evaluate over: every subscriber of the project, from one
+// snapshot, handed to fn as it is read. fn must not use the database.
 type SubscriberStore interface {
 	Get(ctx context.Context, projID, id string) (*subscriber.Subscriber, error)
 	GetByEmail(ctx context.Context, projID, email string) (*subscriber.Subscriber, error)
 	List(ctx context.Context, projID, status, query string, limit, offset int) ([]*subscriber.Subscriber, error)
 	ListPage(ctx context.Context, projID string, limit, offset int) ([]*subscriber.Subscriber, error)
+	Each(ctx context.Context, projID string, fn func(*subscriber.Subscriber)) error
 
 	// Count is every subscriber in the project, which is what the plan
 	// quota measures. CountMatching is the total behind one list page.

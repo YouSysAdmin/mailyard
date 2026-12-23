@@ -170,6 +170,20 @@ func Internal(c fiber.Ctx, err error) error {
 		return Conflict(c, "a resource with the same unique value already exists")
 	}
 
+	// Text Postgres will not store: a NUL, or bytes that are not UTF-8.
+	// A JSON body is refused for one before this, a query parameter
+	// reaches the statement.
+	if err != nil && database.UnstorableText(err) {
+		slog.Warn("request carried text that cannot be stored",
+			"err", err,
+			"path", c.Path(),
+			"method", c.Method(),
+			"client_ip", clientip.From(c),
+		)
+
+		return BadRequest(c, "the request contains a character that cannot be stored")
+	}
+
 	if err != nil {
 		slog.Error("handler internal error",
 			"err", err,

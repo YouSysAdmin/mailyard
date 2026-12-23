@@ -3,6 +3,7 @@
 package blob
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -136,5 +137,35 @@ func TestFSStoreDeleteLeavesNoEmptyDirectory(t *testing.T) {
 
 	if err := s.Put(ctx, "inbound/three/0_d.txt", strings.NewReader("x"), "text/plain"); err != nil {
 		t.Errorf("put after pruning: %v", err)
+	}
+}
+
+// brokenReader fails after some of the content.
+type brokenReader struct{ left io.Reader }
+
+func (b brokenReader) Read(p []byte) (int, error) {
+	n, err := b.left.Read(p)
+	if errors.Is(err, io.EOF) {
+		err = errors.New("the source went away")
+	}
+
+	return n, err
+}
+
+// No row names a blob whose write failed, so nothing but the write
+// itself could ever remove what it left.
+func TestAFailedPutLeavesNothing(t *testing.T) {
+	dir := t.TempDir()
+	s, err := New(Config{Backend: "fs", FSPath: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Put(t.Context(), "emails/one/0_a.txt", brokenReader{strings.NewReader("half")}, "text/plain"); err == nil {
+		t.Fatal("a put whose source failed reported success")
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, "emails", "one")); !os.IsNotExist(err) {
+		t.Errorf("the failed put left its directory (err %v)", err)
 	}
 }

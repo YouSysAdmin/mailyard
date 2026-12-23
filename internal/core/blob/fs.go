@@ -4,11 +4,13 @@ package blob
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path"
 	"strings"
+	"syscall"
 )
 
 // dirPerm and filePerm keep attachments readable only by the account
@@ -77,7 +79,10 @@ func (f *fsStore) rel(key string) (string, error) {
 	return key, nil
 }
 
-// Put inserts the blob, or updates the row when its id already exists.
+// Put writes the blob, replacing one already under the key. It is on
+// the disk when this returns: the row naming it is committed next, and
+// Postgres does not lose a committed row in a power cut, so a file still
+// in the page cache would leave a message whose attachment is gone.
 func (f *fsStore) Put(_ context.Context, key string, r io.Reader, _ string) error {
 	name, err := f.rel(key)
 	if err != nil {
@@ -95,20 +100,64 @@ func (f *fsStore) Put(_ context.Context, key string, r io.Reader, _ string) erro
 		return err
 	}
 
-	if _, err := io.Copy(file, r); err != nil {
-		_ = file.Close()
-
-		return fmt.Errorf("blob fs write %q: %w", name, err)
+	_, err = io.Copy(file, r)
+	if err == nil {
+		err = file.Sync()
 	}
 
 	// Checked, not deferred: a close error on a write means the bytes
 	// may not have reached the disk, and reporting success there would
 	// lose an attachment silently.
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("blob fs close %q: %w", name, err)
+	if cerr := file.Close(); err == nil {
+		err = cerr
+	}
+
+	if err == nil {
+		err = f.syncDirs(name)
+	}
+
+	if err != nil {
+		// No row will name it, so nothing would ever remove it.
+		_ = f.root.Remove(name)
+		f.pruneDirs(name)
+
+		return fmt.Errorf("blob fs write %q: %w", name, err)
 	}
 
 	return nil
+}
+
+// syncDirs makes the entries that find name durable: a file's own sync
+// covers its bytes and not its name. Every directory above it, since any
+// of them may have been made for this file.
+func (f *fsStore) syncDirs(name string) error {
+	for dir := path.Dir(name); ; dir = path.Dir(dir) {
+		if err := f.syncDir(dir); err != nil {
+			return err
+		}
+
+		if dir == "." {
+			return nil
+		}
+	}
+}
+
+func (f *fsStore) syncDir(dir string) error {
+	d, err := f.root.Open(dir)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = d.Close() }()
+
+	// Some network filesystems have no such operation on a directory,
+	// and refusing every attachment there would be the worse outcome.
+	err = d.Sync()
+	if errors.Is(err, syscall.EINVAL) || errors.Is(err, errors.ErrUnsupported) {
+		return nil
+	}
+
+	return err
 }
 
 // create makes the blob's directory and opens the file for writing.

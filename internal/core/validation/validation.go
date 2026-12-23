@@ -131,6 +131,10 @@ func BindAndValidate[T any](c fiberCtx) (T, error) {
 		return payload, decodeError(reflect.TypeFor[T](), err)
 	}
 
+	if err := refuseNUL(reflect.TypeFor[T](), body); err != nil {
+		return payload, err
+	}
+
 	applyNormalizeTags(reflect.ValueOf(&payload))
 	if n, ok := any(&payload).(Normalizer); ok {
 		n.Normalize()

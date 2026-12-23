@@ -318,26 +318,18 @@ func (h *Handler) PreviewSegment(c fiber.Ctx) error {
 
 	matched := 0
 	sample := []*submodel.Subscriber{} // we need empty slice here
-	for offset := 0; ; offset += resolvePageSize {
-		page, err := h.Runtime.Store.Subscriber.ListPage(c.Context(), rc.Project.ID, resolvePageSize, offset)
-		if err != nil {
-			return response.Internal(c, err)
+	err := h.Runtime.Store.Subscriber.Each(c.Context(), rc.Project.ID, func(sub *submodel.Subscriber) {
+		if sub.Status != submodel.StatusSubscribed || !slmodel.MatchRules(sub, in.FilterRules) {
+			return
 		}
 
-		for _, sub := range page {
-			if sub.Status != submodel.StatusSubscribed || !slmodel.MatchRules(sub, in.FilterRules) {
-				continue
-			}
-
-			matched++
-			if len(sample) < 10 {
-				sample = append(sample, sub)
-			}
+		matched++
+		if len(sample) < 10 {
+			sample = append(sample, sub)
 		}
-
-		if len(page) < resolvePageSize {
-			break
-		}
+	})
+	if err != nil {
+		return response.Internal(c, err)
 	}
 
 	return response.Success(c, SegmentPreviewResponse{Matched: matched, Sample: sample})

@@ -154,8 +154,31 @@ func subscriberFilterArgs(projID, status, query string) []any {
 	return args
 }
 
+// Each hands fn every subscriber of the project, in one query. Paged by
+// offset it read the project over again for every page, and a row
+// deleted between two pages moved somebody else past the reader.
+func (s *Store) Each(ctx context.Context, projID string, fn func(*submodel.Subscriber)) error {
+	rows, err := s.Query(ctx, subSelect+` WHERE project_id = ?`, projID)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		sub, err := scanSubscriber(rows)
+		if err != nil {
+			return err
+		}
+
+		fn(sub)
+	}
+
+	return rows.Err()
+}
+
 // ListPage pages through every subscriber of the project in stable
-// order - the dynamic-segment evaluator's iterator.
+// order.
 func (s *Store) ListPage(ctx context.Context, projID string, limit, offset int) ([]*submodel.Subscriber, error) {
 	rows, err := s.Query(ctx, subSelect+` WHERE project_id = ? ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?`,
 		projID, limit, offset)

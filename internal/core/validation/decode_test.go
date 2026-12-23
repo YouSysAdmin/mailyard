@@ -87,3 +87,30 @@ func TestTheSummaryCarriesNoSemicolon(t *testing.T) {
 		t.Errorf("summary %q lost a message", got)
 	}
 }
+
+// A NUL is valid JSON and no text column takes it, so it is refused by
+// name here instead of failing the statement. The text \u0000 after an
+// escaped backslash is six ordinary characters.
+func TestANULInTheBodyIsRefusedByName(t *testing.T) {
+	for _, c := range []struct{ body, field string }{
+		{`{"name":"a\u0000b"}`, "name"},
+		{`{"tags":["ok","\u0000"]}`, "tags"},
+		{`{"labels":{"k":"\u0000"}}`, "labels"},
+		{`{"labels":{"k\u0000":"v"}}`, "labels"},
+		{`{"inner":{"unknown":"\u0000"}}`, "inner"},
+	} {
+		_, err := BindAndValidate[decodeInput](stubCtx(c.body))
+		_, onto := decodeOnto([]byte(c.body), decodeInput{Name: "kept"})
+		for what, err := range map[string]error{"bind": err, "onto": onto} {
+			fes := Humanize(err)
+			if err == nil || len(fes) != 1 || fes[0].Field != c.field || fes[0].Rule != "nul" {
+				t.Errorf("%s %s: got %+v, want %q refused for a NUL", what, c.body, fes, c.field)
+			}
+		}
+	}
+
+	in, err := BindAndValidate[decodeInput](stubCtx(`{"name":"a\\u0000b"}`))
+	if err != nil || in.Name != `a\u0000b` {
+		t.Errorf("the escaped spelling: %q, %v", in.Name, err)
+	}
+}

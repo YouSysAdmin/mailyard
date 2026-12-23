@@ -197,7 +197,7 @@ func (s *Store) ListMembers(ctx context.Context, projID, listID string, limit, o
         JOIN subscriber_lists l ON l.id = m.list_id
         LEFT JOIN subscriber_list_unsubscribes u ON u.list_id = m.list_id AND u.subscriber_id = sub.id
         WHERE l.project_id = ? AND m.list_id = ?
-        ORDER BY m.created_at ASC
+        ORDER BY m.created_at ASC, m.subscriber_id ASC
         LIMIT ? OFFSET ?
     `, projID, listID, limit, max(offset, 0))
 	if err != nil {
@@ -376,10 +376,6 @@ func (s *Store) UnsubscribedIDs(ctx context.Context, projID, listID string) (map
 	return out, rows.Err()
 }
 
-// resolvePageSize bounds how many subscribers the dynamic evaluator
-// loads per page.
-const resolvePageSize = 500
-
 // IsOptedOut reports whether the subscriber opted out of the list.
 func (s *Store) IsOptedOut(ctx context.Context, projID, listID, subscriberID string) (bool, error) {
 	var found bool
@@ -419,42 +415,48 @@ func (s *Store) ResolveAudience(ctx context.Context, subs store.SubscriberStore,
 	}
 
 	if l.Type == slmodel.TypeDynamic {
-		for offset := 0; ; offset += resolvePageSize {
-			page, err := subs.ListPage(ctx, projID, resolvePageSize, offset)
-			if err != nil {
-				return nil, nil, err
+		err = subs.Each(ctx, projID, func(sub *submodel.Subscriber) {
+			if slmodel.MatchRules(sub, l.FilterRules) {
+				keep(sub)
 			}
-
-			for _, sub := range page {
-				if slmodel.MatchRules(sub, l.FilterRules) {
-					keep(sub)
-				}
-			}
-
-			if len(page) < resolvePageSize {
-				break
-			}
-		}
-
-		return recipients, optedOut, nil
+		})
+	} else {
+		err = s.eachMember(ctx, projID, l.ID, func(m *slmodel.Member) { keep(&m.Subscriber) })
 	}
 
-	for offset := 0; ; offset += resolvePageSize {
-		page, err := s.ListMembers(ctx, projID, l.ID, resolvePageSize, offset)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		for _, m := range page {
-			keep(&m.Subscriber)
-		}
-
-		if len(page) < resolvePageSize {
-			break
-		}
+	if err != nil {
+		return nil, nil, err
 	}
 
 	return recipients, optedOut, nil
+}
+
+// eachMember hands fn every member of the list, in one query and so
+// from one snapshot. fn must not use the database.
+func (s *Store) eachMember(ctx context.Context, projID, listID string, fn func(*slmodel.Member)) error {
+	rows, err := s.Query(ctx, memberSelect+`
+        FROM subscriber_list_members m
+        JOIN subscribers sub ON sub.id = m.subscriber_id
+        JOIN subscriber_lists l ON l.id = m.list_id
+        LEFT JOIN subscriber_list_unsubscribes u ON u.list_id = m.list_id AND u.subscriber_id = sub.id
+        WHERE l.project_id = ? AND m.list_id = ?
+    `, projID, listID)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		m, err := scanMember(rows)
+		if err != nil {
+			return err
+		}
+
+		fn(m)
+	}
+
+	return rows.Err()
 }
 
 func scanList(r interface{ Scan(...any) error }) (*slmodel.List, error) {
