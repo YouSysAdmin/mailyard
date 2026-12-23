@@ -3,7 +3,7 @@
 // Package safetext bounds untrusted strings before they reach a TEXT
 // column.
 //
-// Postgres refuses invalid UTF-8 with 22021, which nothing softens the
+// Postgres refuses invalid UTF-8 and a NUL with 22021, which nothing softens the
 // way response.Internal softens a malformed uuid - so a header a caller
 // controls could fail the statement that carries it. That failed a
 // sign-in over a User-Agent, and let a client suppress its own audit
@@ -45,6 +45,16 @@ func MaskAddresses(addrs []string) []string {
 	return out
 }
 
+// Storable drops what a TEXT column refuses: invalid UTF-8, and the NUL
+// that is valid UTF-8 and refused all the same.
+func Storable(s string) string {
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "")
+	}
+
+	return strings.ReplaceAll(s, "\x00", "")
+}
+
 // Clamp returns s cut to at most max runes, with any invalid UTF-8
 // replaced away so the result is always storable text. The cut is on a
 // rune boundary - a byte slice would split whatever character straddles
@@ -58,9 +68,7 @@ func Clamp(s string, max int) string {
 	// Invalid bytes go FIRST: the []rune conversion below would turn
 	// each of them into U+FFFD rather than away, so cutting first
 	// would keep replacement characters the caller never sent.
-	if !utf8.ValidString(s) {
-		s = strings.ToValidUTF8(s, "")
-	}
+	s = Storable(s)
 
 	if utf8.RuneCountInString(s) > max {
 		s = string([]rune(s)[:max])
@@ -77,9 +85,7 @@ const RemoteTextMax = 512
 // shown: at most RemoteTextMax bytes, invalid UTF-8 dropped, and the cut
 // on a rune boundary so the result is always storable.
 func RemoteText(s string) string {
-	if !utf8.ValidString(s) {
-		s = strings.ToValidUTF8(s, "")
-	}
+	s = Storable(s)
 
 	if len(s) <= RemoteTextMax {
 		return s

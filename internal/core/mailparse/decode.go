@@ -13,6 +13,8 @@ import (
 
 	"golang.org/x/net/html/charset"
 	"golang.org/x/text/encoding/charmap"
+
+	"github.com/yousysadmin/mailyard/internal/core/safetext"
 )
 
 // Everything in this file answers one question: what do these bytes say?
@@ -99,6 +101,12 @@ func repairUTF8(s string) string {
 	}
 
 	return out
+}
+
+// storable is repairUTF8 without the NUL characters, which are valid
+// UTF-8 and which no text column takes.
+func storable(s string) string {
+	return safetext.Storable(repairUTF8(s))
 }
 
 // words decodes RFC 2047 encoded words in a header value.

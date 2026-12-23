@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/mailauth"
 	"github.com/yousysadmin/mailyard/internal/core/mailparse"
 	"github.com/yousysadmin/mailyard/internal/core/metrics"
+	"github.com/yousysadmin/mailyard/internal/core/safetext"
 	"github.com/yousysadmin/mailyard/internal/core/smtpclient"
 	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/database"
@@ -225,7 +227,14 @@ type Conn struct {
 // the listener's per-RCPT checks, since a mixed-domain session is split
 // upstream by the sending MTA retrying per recipient.
 func (s *Service) Ingest(ctx context.Context, d *dmodel.Domain, envelopeFrom string, envelopeTo []string, raw []byte, conn Conn) (*imodel.Email, error) {
-	returnPath := strings.ToLower(strings.TrimSpace(envelopeFrom))
+	// The envelope is the sender's text as much as the message is, and
+	// one byte a column refuses would lose the mail.
+	returnPath := strings.ToLower(strings.TrimSpace(safetext.Storable(envelopeFrom)))
+	envelopeTo = slices.Clone(envelopeTo)
+	for i, addr := range envelopeTo {
+		envelopeTo[i] = safetext.Storable(addr)
+	}
+
 	now := time.Now().UTC()
 
 	rec := &imodel.Email{
@@ -298,7 +307,7 @@ func (s *Service) Ingest(ctx context.Context, d *dmodel.Domain, envelopeFrom str
 		// bounced - the sender already got a 250 for the envelope
 		// checks and operators may still want the bytes.
 		rec.Status = imodel.StatusFailed
-		rec.ErrorMessage = fmt.Sprintf("parse: %v", perr)
+		rec.ErrorMessage = safetext.RemoteText(fmt.Sprintf("parse: %v", perr))
 		rec.Raw = raw
 
 		return s.storeUnparsed(ctx, d, rec, returnPath, envelopeTo, raw)

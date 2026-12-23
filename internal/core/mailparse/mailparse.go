@@ -70,7 +70,47 @@ type Email struct {
 }
 
 // Parse reads a raw RFC 5322 message.
+//
+// Every string in the result can be stored: valid UTF-8 and no NUL,
+// which Postgres refuses in text. Raw and the attachment bytes are
+// exactly what arrived.
 func Parse(raw []byte) (*Email, error) {
+	out, err := parse(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	out.makeStorable()
+
+	return out, nil
+}
+
+// makeStorable cleans every string field in one place, so a field added
+// to the parse does not need to remember it.
+func (e *Email) makeStorable() {
+	for _, s := range []*string{
+		&e.MessageID, &e.From, &e.FromName, &e.ToHeader, &e.CcHeader, &e.Subject, &e.TextBody, &e.HTMLBody,
+	} {
+		*s = storable(*s)
+	}
+
+	for _, list := range [][]string{e.To, e.Cc} {
+		for i, s := range list {
+			list[i] = storable(s)
+		}
+	}
+
+	for name, value := range e.Headers {
+		e.Headers[name] = storable(value)
+	}
+
+	for i := range e.Attachments {
+		a := &e.Attachments[i]
+		a.Filename, a.ContentType, a.ContentID = storable(a.Filename), storable(a.ContentType), storable(a.ContentID)
+	}
+}
+
+func parse(raw []byte) (*Email, error) {
 	msg, err := mail.ReadMessage(bytes.NewReader(raw))
 	if err != nil {
 		return nil, fmt.Errorf("read message: %w", err)
