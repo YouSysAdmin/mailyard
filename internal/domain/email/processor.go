@@ -232,9 +232,15 @@ func (p *Processor) Process(ctx context.Context, e *emailmodel.Email) queue.Outc
 	// waits in the queue for days, and the domain it claims can be
 	// unverified or deleted while it waits. Permanent, like the
 	// no-server case below - retrying cannot re-verify a domain, and
-	// the operator can reset the row after fixing DNS.
+	// the operator can reset the row after fixing DNS. Only the refusal
+	// itself is permanent: a failed lookup says nothing about the
+	// domain and is retried.
 	if err := RequireVerifiedSender(ctx, p.Store, e.ProjectID, senderAddress(e.Sender)); err != nil {
-		return queue.Fail(err)
+		if _, refused := errors.AsType[*RequestError](err); refused {
+			return queue.Fail(err)
+		}
+
+		return queue.Retry(fmt.Errorf("check the sender domain: %w", err))
 	}
 
 	candidates, err := p.pickServers(ctx, e)

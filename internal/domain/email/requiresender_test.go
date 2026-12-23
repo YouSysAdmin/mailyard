@@ -3,12 +3,16 @@
 package email
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 
+	"github.com/yousysadmin/mailyard/internal/core/queue"
 	"github.com/yousysadmin/mailyard/internal/core/store"
 	dmodel "github.com/yousysadmin/mailyard/internal/models/domain"
+	emailmodel "github.com/yousysadmin/mailyard/internal/models/email"
 )
 
 func senderStore(d *dmodel.Domain, sharedWith ...string) *store.Store {
@@ -133,5 +137,28 @@ func TestRefusalDoesNotRevealAnotherProjectsDomain(t *testing.T) {
 
 	if strings.Contains(unknown.Error(), "proj-b") {
 		t.Error("the refusal names the owning project")
+	}
+}
+
+type brokenDomains struct{ store.DomainStore }
+
+func (brokenDomains) GetVerifiedCoveringFor(context.Context, string, string) (*dmodel.Domain, error) {
+	return nil, errors.New("connection refused")
+}
+
+// A sender that is refused fails for good. One that could not be looked
+// up is tried again: a database blip failed every message in flight.
+func TestASenderLookupThatFailedIsRetried(t *testing.T) {
+	e := &emailmodel.Email{ID: "e", ProjectID: "proj-a", Sender: "hi@example.com", Recipients: []string{"c@d.test"}}
+	log := slog.New(slog.DiscardHandler)
+
+	broken := &Processor{Store: &store.Store{Domain: brokenDomains{}}, Log: log}
+	if out := broken.Process(t.Context(), e); out.Kind != queue.KindRetry {
+		t.Errorf("a failed lookup gave %+v, want a retry", out)
+	}
+
+	refused := &Processor{Store: senderStore(nil), Log: log}
+	if out := refused.Process(t.Context(), e); out.Kind != queue.KindFail {
+		t.Errorf("an unverified sender gave %+v, want a failure", out)
 	}
 }
