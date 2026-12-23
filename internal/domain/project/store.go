@@ -496,9 +496,9 @@ func (s *Store) PutRole(ctx context.Context, role *projmodel.Role) error {
 	return err
 }
 
-// DeleteRole removes a role nobody carries and the project does not
-// name as its default. Deleting one members carry would drop them all
-// to the project default. Deleting the default would leave the project
+// DeleteRole removes a role nobody carries, no live invitation offers
+// and the project does not name as its default. Deleting one members
+// carry would drop them all to the project default. Deleting the default would leave the project
 // naming a row that is gone, which the member join reads as "no role".
 //
 // Both guards are inside the one statement, and the projects row is
@@ -514,13 +514,17 @@ func (s *Store) PutRole(ctx context.Context, role *projmodel.Role) error {
 // key for that reason. Locking every membership row would put a
 // project-wide lock on the common path to prevent a benign outcome.
 //
-// Returns (deleted, membersHolding, isDefault): zero rows affected is
-// disambiguated by the other two, so the caller answers 409 saying
-// which, or 404.
-func (s *Store) DeleteRole(ctx context.Context, projID, id string) (bool, int, bool, error) {
+// An invitation is guarded because its role was checked against what
+// the inviter holds. Accepting one whose role is gone is refused, so a
+// delete that slipped past would only waste the invitation.
+//
+// When nothing was deleted the RoleUse says what holds the role, so the
+// caller answers 409 naming it, or 404 when nothing does.
+func (s *Store) DeleteRole(ctx context.Context, projID, id string) (bool, projmodel.RoleUse, error) {
+	var use projmodel.RoleUse
 	tx, err := s.DB().BeginTx(ctx, nil)
 	if err != nil {
-		return false, 0, false, err
+		return false, use, err
 	}
 
 	defer func() { _ = tx.Rollback() }()
@@ -528,7 +532,7 @@ func (s *Store) DeleteRole(ctx context.Context, projID, id string) (bool, int, b
 	if _, err := tx.ExecContext(ctx, s.Q(`
         SELECT id FROM projects WHERE id = ? FOR UPDATE
     `), projID); err != nil {
-		return false, 0, false, err
+		return false, use, err
 	}
 
 	res, err := tx.ExecContext(ctx, s.Q(`
@@ -542,32 +546,38 @@ func (s *Store) DeleteRole(ctx context.Context, projID, id string) (bool, int, b
               SELECT 1 FROM projects p
               WHERE p.id = r.project_id AND p.default_role_id = r.id
           )
+          AND NOT EXISTS (
+              SELECT 1 FROM project_invitations i
+              WHERE i.project_id = r.project_id AND i.role_id = r.id
+                AND i.status = 'pending' AND i.expires_at > now()
+          )
     `), projID, id)
 	if err != nil {
-		return false, 0, false, err
+		return false, use, err
 	}
 
 	if n, err := res.RowsAffected(); err != nil {
-		return false, 0, false, err
+		return false, use, err
 	} else if n > 0 {
-		return true, 0, false, tx.Commit()
+		return true, use, tx.Commit()
 	}
 
 	// Read the reason back inside the same transaction, still holding the
 	// project lock - so the 409 names the state the refusal was decided
 	// on rather than one it may have moved to since.
-	var holding int
-	var isDefault bool
 	if err := tx.QueryRowContext(ctx, s.Q(`
         SELECT (SELECT COUNT(*) FROM project_members
                  WHERE project_id = ? AND role_id = ?),
+               (SELECT COUNT(*) FROM project_invitations
+                 WHERE project_id = ? AND role_id = ?
+                   AND status = 'pending' AND expires_at > now()),
                EXISTS (SELECT 1 FROM projects
                         WHERE id = ? AND default_role_id = ?)`),
-		projID, id, projID, id).Scan(&holding, &isDefault); err != nil {
-		return false, 0, false, err
+		projID, id, projID, id, projID, id).Scan(&use.Members, &use.Invitations, &use.Default); err != nil {
+		return false, use, err
 	}
 
-	return false, holding, isDefault, tx.Commit()
+	return false, use, tx.Commit()
 }
 
 // SetDefaultRole names the role members carry when they have none of
@@ -671,10 +681,9 @@ func (s *Store) ListMembers(ctx context.Context, projID string) ([]*projmodel.Me
 // Invitations
 // ----------------------------------------------------------------------------
 // invitationSelect resolves the offered role's name alongside its id,
-// so the console list can say "Support" rather than a uuid and so an
-// invitation naming a role that has since been deleted shows up as
-// offering the project default, which is what redeeming it will
-// actually do.
+// so the console list can say "Support" rather than a uuid. A role that
+// is gone reads as an empty name beside a role id, and redeeming that
+// invitation is refused.
 const invitationSelect = `
 SELECT i.id, i.project_id, i.email, i.role_id, COALESCE(r.name, ''),
        i.token, i.status, i.invited_by, i.expires_at, i.created_at

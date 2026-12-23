@@ -177,12 +177,12 @@ POST /app/api/invitations/{token}/decline
 
 Neither takes a body: the token in the path is the whole claim.
 
-On accept the invitee joins the project carrying the invited role - or the project default, if the invitation named none
-or named a role that has since been deleted - and the invitation is marked accepted. Somebody who is already a member
+On accept the invitee joins the project carrying the invited role - or the project default, if the invitation named
+none - and the invitation is marked accepted. Somebody who is already a member
 keeps the role they have: an invitation is an offer to join, not the moment to overwrite a role somebody set
 deliberately, and the invitation is marked accepted with `200` and their existing membership in the response. The
 invitation's address must match the signed-in account, otherwise `403`. A token that is unknown or already used answers
-`404`, an expired one `410`.
+`404`, an expired one `410`, and so does one offering a role that no longer exists: ask for a new invitation.
 
 Accepting or declining is recorded in the audit trail of the project the invitation came from.
 

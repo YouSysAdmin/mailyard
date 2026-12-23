@@ -94,6 +94,7 @@ Rules worth knowing:
 - **Edits apply on the member's next request.** There is no cache to wait out.
 - **A role assigned to members cannot be deleted.** Everyone silently dropping to the project default would be a bulk
   change of access nobody asked for. Reassign the members first - the error names how many hold it.
+- **A role offered by a pending invitation cannot be deleted.** Cancel the invitation first, or let it expire.
 - **The project's default role cannot be deleted either**, and that one fails worse: the project would keep naming a row
   that is gone, which reads as "no role", so everybody who never had one of their own loses everything at once. Name a
   different default first.

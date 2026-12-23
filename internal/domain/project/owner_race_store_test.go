@@ -179,7 +179,7 @@ func TestDeletingARoleWaitsForTheProjectRow(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, _, _, derr := s.DeleteRole(waited, projID, role.ID)
+		_, _, derr := s.DeleteRole(waited, projID, role.ID)
 		done <- derr
 	}()
 

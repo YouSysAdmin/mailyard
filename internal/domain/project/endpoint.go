@@ -913,35 +913,26 @@ func (h *Handler) AcceptInvitation(c fiber.Ctx) error {
 		return response.Forbidden(c, "this invitation was issued to a different email address")
 	}
 
-	// A role deleted since the invitation was written falls back to the
-	// project default, which is what the model and the invitation query
-	// both say happens - and it did not.
-	//
-	// DeleteRole refuses while a MEMBER holds the role and while it is
-	// the default, but a pending invitation naming it does not block the
-	// delete. The id was then written into the membership verbatim, and
-	// because COALESCE(m.role_id, p.default_role_id) prefers the column,
-	// the dead id beat the default and the join resolved nothing: the
-	// new member joined with zero permissions and only a log line said
-	// so. Clearing it here is what makes the fallback real.
-	roleID := inv.RoleID
-	if roleID != "" {
-		role, rerr := h.Runtime.Store.Project.GetRole(c.Context(), inv.ProjectID, roleID)
+	// An invitation naming a role that is gone is refused, never turned
+	// into the project default: the default may hold more than the
+	// inviter could give, which is the bound CreateInvitation checks.
+	// DeleteRole refuses while a live invitation names the role, so this
+	// is an invitation from before that rule, or the two racing.
+	if inv.RoleID != "" {
+		role, rerr := h.Runtime.Store.Project.GetRole(c.Context(), inv.ProjectID, inv.RoleID)
 		if rerr != nil {
 			return response.Internal(c, rerr)
 		}
 
 		if role == nil {
-			slog.Warn("project: invitation named a role that no longer exists, using the project default",
-				"project_id", inv.ProjectID, "role_id", roleID, "user_id", rc.User.ID)
-			roleID = ""
+			return response.Gone(c, "the role this invitation offers no longer exists, ask for a new invitation")
 		}
 	}
 
 	m := &projmodel.Member{
 		ProjectID: inv.ProjectID,
 		UserID:    rc.User.ID,
-		RoleID:    roleID,
+		RoleID:    inv.RoleID,
 	}
 	if err := h.Runtime.Store.Project.PutMember(c.Context(), m); err != nil {
 		return response.Internal(c, err)

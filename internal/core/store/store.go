@@ -485,12 +485,13 @@ type ProjectStore interface {
 	MembershipsForUser(ctx context.Context, userID string) ([]*project.Member, error)
 
 	// Project roles: the permission lists a project writes for itself.
-	// DeleteRole refuses while members carry the role or the project
-	// names it as its default, and reports which.
+	// DeleteRole refuses while members carry the role, a live invitation
+	// offers it or the project names it as its default, and reports
+	// which.
 	GetRole(ctx context.Context, projID, id string) (*project.Role, error)
 	ListRoles(ctx context.Context, projID string) ([]*project.Role, error)
 	PutRole(ctx context.Context, role *project.Role) error
-	DeleteRole(ctx context.Context, projID, id string) (bool, int, bool, error)
+	DeleteRole(ctx context.Context, projID, id string) (bool, project.RoleUse, error)
 
 	// SetDefaultRole is the only writer of projects.default_role_id.
 	// It refuses a role from another project, which is what stops a

@@ -200,6 +200,13 @@ type Role struct {
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 }
 
+// RoleUse is what stands in the way of deleting a role.
+type RoleUse struct {
+	Members     int
+	Invitations int
+	Default     bool
+}
+
 // Invitation statuses. Accepting creates the membership and flips the
 // status so the row doubles as an audit record.
 const (

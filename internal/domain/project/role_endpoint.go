@@ -182,10 +182,10 @@ func (h *Handler) UpdateRole(c fiber.Ctx) error {
 	return response.Success(c, RoleResponse{Role: role})
 }
 
-// DeleteRole removes a role nobody carries and the project does not
-// name as its default.
+// DeleteRole removes a role nobody carries, no live invitation offers
+// and the project does not name as its default.
 //
-// Both are REFUSALS rather than cascades, and they fail differently.
+// All are REFUSALS rather than cascades, and they fail differently.
 // Dropping a role its members carry would move all of them to the
 // project default at once - a bulk change of access nobody asked for.
 // Dropping the DEFAULT role leaves the project pointing at a row that
@@ -197,7 +197,7 @@ func (h *Handler) DeleteRole(c fiber.Ctx) error {
 		return h.accessFailure(c, w, access, err)
 	}
 
-	deleted, holding, isDefault, err := h.Runtime.Store.Project.DeleteRole(
+	deleted, use, err := h.Runtime.Store.Project.DeleteRole(
 		c.Context(), w.ID, c.Params("roleId"))
 	if err != nil {
 		return response.Internal(c, err)
@@ -207,14 +207,19 @@ func (h *Handler) DeleteRole(c fiber.Ctx) error {
 		return response.NoContent(c)
 	}
 
-	if isDefault {
+	if use.Default {
 		return response.Conflict(c,
 			"this is the project's default role - name a different default first")
 	}
 
-	if holding > 0 {
+	if use.Members > 0 {
 		return response.Conflict(c,
 			"this role is assigned to members - move them to another role first")
+	}
+
+	if use.Invitations > 0 {
+		return response.Conflict(c,
+			"a pending invitation offers this role - cancel it first")
 	}
 
 	return response.NotFound(c, "role not found")

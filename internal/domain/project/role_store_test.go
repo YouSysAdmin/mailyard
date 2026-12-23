@@ -261,14 +261,14 @@ func TestDeleteRoleRefusesWhileMembersCarryIt(t *testing.T) {
 		t.Fatal("assign failed")
 	}
 
-	deleted, holding, isDefault, err := st.DeleteRole(ctx, proj, role.ID)
+	deleted, use, err := st.DeleteRole(ctx, proj, role.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if deleted || holding != 1 || isDefault {
+	if deleted || use.Members != 1 || use.Default {
 		t.Fatalf("deleted=%v holding=%d default=%v - a referenced role was removed",
-			deleted, holding, isDefault)
+			deleted, use.Members, use.Default)
 	}
 
 	// Unassign, then the delete goes through.
@@ -276,9 +276,9 @@ func TestDeleteRoleRefusesWhileMembersCarryIt(t *testing.T) {
 		t.Fatal("clear failed")
 	}
 
-	deleted, holding, _, err = st.DeleteRole(ctx, proj, role.ID)
-	if err != nil || !deleted || holding != 0 {
-		t.Fatalf("unreferenced delete: deleted=%v holding=%d err=%v", deleted, holding, err)
+	deleted, use, err = st.DeleteRole(ctx, proj, role.ID)
+	if err != nil || !deleted || use.Members != 0 {
+		t.Fatalf("unreferenced delete: deleted=%v holding=%d err=%v", deleted, use.Members, err)
 	}
 }
 
@@ -301,14 +301,14 @@ func TestDeleteRoleRefusesTheProjectDefault(t *testing.T) {
 
 	// Nobody carries it explicitly, so only the default guard stands
 	// between this role and deletion.
-	deleted, holding, isDefault, err := st.DeleteRole(ctx, proj, role.ID)
+	deleted, use, err := st.DeleteRole(ctx, proj, role.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if deleted || !isDefault {
+	if deleted || !use.Default {
 		t.Fatalf("the project default was deleted: deleted=%v default=%v holding=%d",
-			deleted, isDefault, holding)
+			deleted, use.Default, use.Members)
 	}
 
 	// Clearing the default releases it.
@@ -316,7 +316,7 @@ func TestDeleteRoleRefusesTheProjectDefault(t *testing.T) {
 		t.Fatal("clear default failed")
 	}
 
-	if deleted, _, _, err := st.DeleteRole(ctx, proj, role.ID); err != nil || !deleted {
+	if deleted, _, err := st.DeleteRole(ctx, proj, role.ID); err != nil || !deleted {
 		t.Fatalf("delete after clearing the default: deleted=%v err=%v", deleted, err)
 	}
 }
