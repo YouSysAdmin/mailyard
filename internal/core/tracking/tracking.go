@@ -14,11 +14,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"html"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	nethtml "golang.org/x/net/html"
 )
 
 // ErrExpired is a link whose signature is good and whose time is up.
@@ -273,8 +275,58 @@ func HashLink(scope, url string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// linkRe matches http(s) hrefs case-insensitively.
-var linkRe = regexp.MustCompile(`(?i)href\s*=\s*["'](https?://[^"']+)["']`)
+// linkTagRe matches a tag a reader can click: a, area, and the VML
+// shapes Outlook draws its buttons from inside a conditional comment.
+// Never link or base, whose href the client uses for itself. A ">" in a
+// quoted value does not end the tag.
+var linkTagRe = regexp.MustCompile(`(?i)<(?:a|area|v:[a-z]+)[\s/](?:[^>"']|"[^"]*"|'[^']*')*>`)
+
+// attrRe matches one attribute, its value still in its quotes. Read in
+// order from the start of a tag, so an href written inside another
+// attribute's value is not taken for one.
+var attrRe = regexp.MustCompile(`([^\s"'>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?`)
+
+// hrefOf finds the quoted href of a tag matched by linkTagRe, returning
+// where its value stands. The first one, as a browser does.
+func hrefOf(tag string) (start, end int, ok bool) {
+	for _, m := range attrRe.FindAllStringSubmatchIndex(tag, -1) {
+		if !strings.EqualFold(tag[m[2]:m[3]], "href") {
+			continue
+		}
+
+		if m[4] < 0 || (tag[m[4]] != '"' && tag[m[4]] != '\'') {
+			return 0, 0, false
+		}
+
+		return m[4] + 1, m[5] - 1, true
+	}
+
+	return 0, 0, false
+}
+
+// followed is the URL a browser goes to for an href written as attr, a
+// value standing between two of quote.
+//
+// Decoded by an HTML parser rather than html.UnescapeString, which reads
+// its input as text: there "&copy=1" is a copyright sign, and in an
+// attribute it is a parameter named copy.
+func followed(attr string, quote byte) string {
+	z := nethtml.NewTokenizer(strings.NewReader("<a href=" + string(quote) + attr + string(quote) + ">"))
+	z.Next()
+	z.TagName()
+	_, val, _ := z.TagAttr()
+
+	return strings.Trim(strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(string(val)), " \f")
+}
+
+// trackable reports whether the click handler can send a reader to
+// target. One it could not parse is left as it was written, because a
+// browser copes with a stray percent sign and our redirect would not.
+func trackable(target string) bool {
+	u, err := url.Parse(target)
+
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
 
 // TrackOpts says what to rewrite and under which identity.
 //
@@ -310,18 +362,15 @@ func (s *Signer) ProcessHTML(body string, opts TrackOpts) (string, []Link) {
 	var links []Link
 
 	if opts.Clicks {
-		body = linkRe.ReplaceAllStringFunc(body, func(match string) string {
-			sub := linkRe.FindStringSubmatch(match)
-			if len(sub) < 2 {
-				return match
+		body = linkTagRe.ReplaceAllStringFunc(body, func(tag string) string {
+			start, end, ok := hrefOf(tag)
+			if !ok {
+				return tag
 			}
 
-			// The attribute value is HTML, the link is what a browser
-			// would follow: an escaped "&amp;" is one "&" in the URL.
-			attr := sub[1]
-			target := html.UnescapeString(attr)
-			if strings.HasPrefix(target, trackingPrefix) {
-				return match
+			target := followed(tag[start:end], tag[end])
+			if strings.HasPrefix(target, trackingPrefix) || !trackable(target) {
+				return tag
 			}
 
 			hash := HashLink(opts.LinkScope, target)
@@ -330,7 +379,7 @@ func (s *Signer) ProcessHTML(body string, opts TrackOpts) (string, []Link) {
 				links = append(links, Link{URL: target, Hash: hash})
 			}
 
-			return strings.Replace(match, attr, s.ClickURL(opts.EmailID, hash), 1)
+			return tag[:start] + s.ClickURL(opts.EmailID, hash) + tag[end:]
 		})
 	}
 

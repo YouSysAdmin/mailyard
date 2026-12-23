@@ -357,3 +357,55 @@ func TestARetiredKeyVerifiesUnsubscribeLinksOnly(t *testing.T) {
 		t.Error("a retired key signed a new link")
 	}
 }
+
+// The stored link is the one a browser would follow, and the markup
+// around it is left exactly as it was.
+func TestProcessHTMLKeepsTheAddress(t *testing.T) {
+	s := NewSigner("https://mail.example.com", "secret")
+	for _, tc := range []struct{ body, link string }{
+		{`<a href="https://x.test/it's?q=1">A</a>`, "https://x.test/it's?q=1"},
+		{`<a href='https://x.test/?q="a"'>A</a>`, `https://x.test/?q="a"`},
+		{`<a href="https://x.test/?a=1&copy=2&reg=3&section=4&lt=5">A</a>`, "https://x.test/?a=1&copy=2&reg=3&section=4&lt=5"},
+		{`<a href="https://x.test/?a=1&amp;copy=2">A</a>`, "https://x.test/?a=1&copy=2"},
+		{"<A class=\"b\"\n  title='a > b' HREF = \"https://x.test/\">A</A>", "https://x.test/"},
+		{"<a href=\" https://x.test/a\n/b \">A</a>", "https://x.test/a/b"},
+		{`<a title='href="https://no.test/"' href="https://x.test/">A</a>`, "https://x.test/"},
+		{`<a data-href="https://no.test/" href="https://x.test/">A</a>`, "https://x.test/"},
+		{`<!--[if mso]><v:roundrect href="https://x.test/"><![endif]-->`, "https://x.test/"},
+		{`<map><area shape="rect" href="https://x.test/"></map>`, "https://x.test/"},
+
+		// Not a link a reader clicks, or not one our redirect can serve.
+		{`<link rel="stylesheet" href="https://fonts.test/css?family=A">`, ""},
+		{`<base href="https://x.test/">`, ""},
+		{`<p>write href="https://x.test/" yourself</p>`, ""},
+		{`<abbr href="https://x.test/">A</abbr>`, ""},
+		{`<a href="https://x.test/50%-off">A</a>`, ""},
+		{`<a href="https:///nowhere">A</a>`, ""},
+		{`<a href="mailto:a@x.test">A</a>`, ""},
+	} {
+		out, links := s.ProcessHTML(tc.body, TrackOpts{EmailID: "m", LinkScope: "c", Clicks: true})
+		if tc.link == "" {
+			if out != tc.body || len(links) != 0 {
+				t.Errorf("%s: rewritten to %s with %v", tc.body, out, links)
+			}
+
+			continue
+		}
+
+		if len(links) != 1 || links[0].URL != tc.link {
+			t.Errorf("%s: links %v, want %q", tc.body, links, tc.link)
+
+			continue
+		}
+
+		// Everything but the address itself survives, quotes included.
+		before, after, found := strings.Cut(out, s.ClickURL("m", links[0].Hash))
+		if !found || !strings.HasPrefix(tc.body, before) || !strings.HasSuffix(tc.body, after) {
+			t.Errorf("%s: became %s", tc.body, out)
+		}
+
+		if q := before[len(before)-1]; q != after[0] || (q != '"' && q != '\'') {
+			t.Errorf("%s: the value lost its quotes: %s", tc.body, out)
+		}
+	}
+}
