@@ -19,6 +19,7 @@ package keyexpiry
 import (
 	"context"
 	"fmt"
+	"html/template"
 	"log/slog"
 	"maps"
 	"strings"
@@ -233,7 +234,7 @@ func digest(keys []*smodel.SigningKey) (subject, html, text string) {
 		line := fmt.Sprintf("%s (%s) - %s (%d days)", k.SenderEmail, strings.ToUpper(k.Kind),
 			k.NotAfter.Format(time.DateOnly), days)
 		fmt.Fprintf(&t, "  %s\n", line)
-		fmt.Fprintf(&h, "<li>%s</li>", htmlEscape(line))
+		fmt.Fprintf(&h, "<li>%s</li>", template.HTMLEscapeString(line))
 	}
 
 	t.WriteString("\nMail from an address whose key has expired still goes out. " +
@@ -244,12 +245,6 @@ func digest(keys []*smodel.SigningKey) (subject, html, text string) {
 		"Import a renewed certificate under Domains, Sender Addresses.</p>")
 
 	return subject, h.String(), t.String()
-}
-
-func htmlEscape(s string) string {
-	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
-
-	return r.Replace(s)
 }
 
 func (c *Checker) log() *slog.Logger {

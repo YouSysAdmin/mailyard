@@ -37,12 +37,12 @@ func TestReauthenticationSpendsTheSignInLockout(t *testing.T) {
 		t.Fatalf("seed user: %v", err)
 	}
 
-	if !h.reauthenticated(t.Context(), u, "the-right-password") {
+	if ok, _ := h.checkReauth(t.Context(), u, "the-right-password"); !ok {
 		t.Fatal("the right password was refused")
 	}
 
 	for i := range loginMaxFailures {
-		if h.reauthenticated(t.Context(), u, "a-wrong-guess") {
+		if ok, _ := h.checkReauth(t.Context(), u, "a-wrong-guess"); ok {
 			t.Fatalf("wrong guess %d was accepted", i+1)
 		}
 	}
@@ -51,7 +51,7 @@ func TestReauthenticationSpendsTheSignInLockout(t *testing.T) {
 		t.Fatalf("%d wrong passwords inside a session did not lock the account", loginMaxFailures)
 	}
 
-	if h.reauthenticated(t.Context(), u, "the-right-password") {
+	if ok, _ := h.checkReauth(t.Context(), u, "the-right-password"); ok {
 		t.Error("a locked account confirmed its password - the lockout is not consulted")
 	}
 }

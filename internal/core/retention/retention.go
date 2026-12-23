@@ -310,8 +310,6 @@ func (s *Sweeper) Run(ctx context.Context) error {
 	note("sessions", err)
 	res.SessionsPurged = sn
 
-	// Spent and expired reset tokens are never useful and are not
-	// governed by an operator setting - they go on every pass.
 	// The sandbox carries its expiry on the ROW, decided when each
 	// message was captured, so there is no window to read here and
 	// nothing an operator can change that retroactively deletes mail
@@ -325,6 +323,8 @@ func (s *Sweeper) Run(ctx context.Context) error {
 		res.SandboxPurged = n
 	}
 
+	// Spent and expired reset tokens are never useful and are not
+	// governed by an operator setting - they go on every pass.
 	n, err := s.Store.PasswordReset.DeleteExpired(ctx, now)
 	note("password resets", err)
 	res.ResetsPurged = n

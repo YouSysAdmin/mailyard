@@ -543,17 +543,6 @@ func (p *Processor) pickServers(ctx context.Context, e *emailmodel.Email) ([]*ss
 		Route{ServerID: e.SMTPServerID, GroupID: e.SMTPGroupID})
 }
 
-// pickServer is the single-answer form, kept for the tests that pin
-// resolution order without going through a delivery.
-func (p *Processor) pickServer(ctx context.Context, e *emailmodel.Email) (*ssmodel.Server, error) {
-	candidates, err := p.pickServers(ctx, e)
-	if err != nil || len(candidates) == 0 {
-		return nil, err
-	}
-
-	return candidates[0], nil
-}
-
 // returnPathFor answers where delivery reports go, decided by the
 // server carrying the message.
 //

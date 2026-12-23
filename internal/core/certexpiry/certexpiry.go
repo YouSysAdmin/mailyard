@@ -18,6 +18,7 @@ package certexpiry
 import (
 	"context"
 	"fmt"
+	"html/template"
 	"log/slog"
 	"slices"
 	"strings"
@@ -250,7 +251,7 @@ func digest(rows []*certmodel.Certificate) (subject, html, text string) {
 
 		line := fmt.Sprintf("%s / %s - %s (%d days)", r.Scope, name, r.NotAfter.Format(time.DateOnly), days)
 		fmt.Fprintf(&t, "  %s\n", line)
-		fmt.Fprintf(&h, "<li>%s</li>", htmlEscape(line))
+		fmt.Fprintf(&h, "<li>%s</li>", template.HTMLEscapeString(line))
 	}
 
 	t.WriteString("\nA listener whose certificate has expired still starts. " +
@@ -260,12 +261,6 @@ func digest(rows []*certmodel.Certificate) (subject, html, text string) {
 		"Only the handshake fails, so nothing else will report this.</p>")
 
 	return subject, h.String(), t.String()
-}
-
-func htmlEscape(s string) string {
-	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
-
-	return r.Replace(s)
 }
 
 func (c *Checker) log() *slog.Logger {

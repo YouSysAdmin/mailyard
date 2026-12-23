@@ -437,18 +437,11 @@ func refuseLogin(c fiber.Ctx, start time.Time) error {
 	return response.Unauthorized(c, "invalid credentials")
 }
 
-// reauthenticated confirms the signed-in caller's password for a
-// sensitive change. It spends the same lockout as sign-in, so a stolen
-// session cannot guess the password faster than a stranger can, and a
-// locked account is refused without the password being looked at.
-func (h *Handler) reauthenticated(ctx context.Context, u *usermodel.User, password string) bool {
-	ok, _ := h.checkReauth(ctx, u, password)
-
-	return ok
-}
-
-// checkReauth is reauthenticated, also reporting whether a refusal
-// came from the lock rather than the password.
+// checkReauth confirms the signed-in caller's password for a sensitive
+// change. It spends the same lockout as sign-in, so a stolen session
+// cannot guess the password faster than a stranger can, and a locked
+// account is refused without the password being looked at. locked says
+// the refusal came from the lock rather than the password.
 func (h *Handler) checkReauth(ctx context.Context, u *usermodel.User, password string) (ok, locked bool) {
 	if h.loginLocked(ctx, u.ID) {
 		_ = authenticator.VerifyDummyPassword(password)

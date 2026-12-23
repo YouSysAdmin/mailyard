@@ -1340,9 +1340,6 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("ratelimit values must not be negative (use 0 to disable an individual limit)")
 	}
 
-	// Not gated on auth: the secrets this key protects (SMTP
-	// passwords, DKIM private keys) exist whether or not the console
-	// has accounts.
 	if addr := strings.TrimSpace(c.Sending.BounceAddress); addr != "" {
 		if _, err := mail.ParseAddress(addr); err != nil {
 			return fmt.Errorf("sending.bounce_address %q is not a valid email address", addr)
@@ -1361,6 +1358,9 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("relay_nodes.auto_register_token must be at least 32 characters, it is the only thing standing between a stranger and a machine in your sending pool")
 	}
 
+	// Not gated on auth: the secrets this key protects (SMTP
+	// passwords, DKIM private keys) exist whether or not the console
+	// has accounts.
 	if c.Database.Crypto.EncryptionKey == "" {
 		// Names the previous key too, so an operator upgrading meets
 		// this message rather than a key that is quietly ignored.

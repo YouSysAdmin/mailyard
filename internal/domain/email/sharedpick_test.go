@@ -492,3 +492,13 @@ func (f *fakeProjects) Get(context.Context, string) (*projmodel.Project, error) 
 type fakeBounces struct{ store.BounceStore }
 
 func (f *fakeBounces) Put(context.Context, *bmodel.Bounce) error { return nil }
+
+// pickServer is the first server pickServers would try.
+func (p *Processor) pickServer(ctx context.Context, e *emailmodel.Email) (*ssmodel.Server, error) {
+	candidates, err := p.pickServers(ctx, e)
+	if err != nil || len(candidates) == 0 {
+		return nil, err
+	}
+
+	return candidates[0], nil
+}

@@ -222,10 +222,10 @@ func (h *Handler) passkeySelf(c fiber.Ctx) (*usermodel.User, error, bool) {
 //
 // The handle is the account id. See the migration for why there is no
 // separate column for it.
-func (h *Handler) webauthnUser(c fiber.Ctx, u *usermodel.User) (*corepasskey.User, []*pkmodel.Passkey, error) {
+func (h *Handler) webauthnUser(c fiber.Ctx, u *usermodel.User) (*corepasskey.User, error) {
 	rows, err := h.Runtime.Store.Passkey.ListForUser(c.Context(), u.ID)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	creds := make([]corepasskey.Credential, 0, len(rows))
@@ -241,7 +241,7 @@ func (h *Handler) webauthnUser(c fiber.Ctx, u *usermodel.User) (*corepasskey.Use
 		creds = append(creds, *cred)
 	}
 
-	return &corepasskey.User{Handle: []byte(u.ID), Name: u.Email, Display: u.Email, Creds: creds}, rows, nil
+	return &corepasskey.User{Handle: []byte(u.ID), Name: u.Email, Display: u.Email, Creds: creds}, nil
 }
 
 // PasskeyList returns the caller's enrolled passkeys.
@@ -293,7 +293,7 @@ func (h *Handler) PasskeyRegisterBegin(c fiber.Ctx) error {
 		return response.BadRequest(c, err.Error())
 	}
 
-	wu, _, err := h.webauthnUser(c, u)
+	wu, err := h.webauthnUser(c, u)
 	if err != nil {
 		return response.Internal(c, err)
 	}
@@ -332,7 +332,7 @@ func (h *Handler) PasskeyRegisterFinish(c fiber.Ctx) error {
 		return response.BadRequest(c, "the enrolment expired, start again")
 	}
 
-	wu, _, err := h.webauthnUser(c, u)
+	wu, err := h.webauthnUser(c, u)
 	if err != nil {
 		return response.Internal(c, err)
 	}
