@@ -13,6 +13,7 @@ import CampaignSummary from './CampaignSummary.vue'
 import RecentEmails from './RecentEmails.vue'
 import { formatNumber } from './formatNumber'
 import { useAutoRefresh } from '../../composables/useAutoRefresh'
+import { useLatest } from '../../composables/useLatest'
 import RefreshControl from '../../components/RefreshControl.vue'
 import { plansApi, type UsageReport } from '../../api/plans'
 import { apiErrorMessage } from '../../api/client'
@@ -86,7 +87,13 @@ function resource(key: string): number {
 // emails:read sees. The server sends these counts under analytics:read,
 // so they are shown under analytics:read rather than coming back empty
 // and rendering a row of zeroes.
+const begin = useLatest()
+
 async function load(quiet = false) {
+  // A refresh has nothing to add to a load already on its way.
+  if (quiet && loading.value) return
+
+  const wanted = begin()
   if (!quiet) loading.value = true
   try {
     const from = daysAgo(13)
@@ -108,6 +115,8 @@ async function load(quiet = false) {
       // two clicks away on a page nobody opens daily.
       plansApi.usage(),
     ])
+    if (!wanted()) return
+
     usage.value = usageRes.data
     const stats = dashRes.data.stats
     counts.value = stats?.emails ?? {}
@@ -124,9 +133,9 @@ async function load(quiet = false) {
     // an empty project. The automatic path stays quiet on purpose: the
     // numbers on screen are still the last good answer, and a toast
     // every tick is worse than stale data.
-    if (!quiet) notify.error(apiErrorMessage(e, 'Failed to load the dashboard'))
+    if (!quiet && wanted()) notify.error(apiErrorMessage(e, 'Failed to load the dashboard'))
   } finally {
-    if (!quiet) loading.value = false
+    if (!quiet && wanted()) loading.value = false
   }
 }
 

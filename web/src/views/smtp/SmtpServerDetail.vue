@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { smtpApi, type SMTPServerPayload } from '../../api/smtp'
 import { apiErrorMessage } from '../../api/client'
@@ -41,6 +41,13 @@ const allowedDomainsText = ref('')
 
 const { capture, clear } = useFieldErrors()
 
+// A relay node's address and login are the node's own. The server refuses
+// a save that names any of them, even unchanged, so they are neither
+// offered nor sent. A row reached through an API has a login and no
+// address.
+const isNode = computed(() => !!server.value?.node_id)
+const dials = computed(() => !isNode.value && (server.value?.provider || 'smtp') === 'smtp')
+
 function fillForm(s: SMTPServer) {
   form.value = {
     name: s.name,
@@ -81,14 +88,16 @@ async function save() {
   saving.value = true
   const payload: SMTPServerPayload = {
     name: form.value.name.trim(),
-    host: form.value.host.trim(),
-    port: form.value.port,
-    username: form.value.username.trim(),
-    encryption: form.value.encryption,
     skip_dkim: form.value.skip_dkim,
     allowed_emails: parseLines(allowedEmailsText.value),
     allowed_domains: parseLines(allowedDomainsText.value),
   }
+  if (dials.value) {
+    payload.host = form.value.host.trim()
+    payload.port = form.value.port
+    payload.encryption = form.value.encryption
+  }
+  if (!isNode.value) payload.username = form.value.username.trim()
   // An omitted password keeps the stored one.
   if (form.value.password !== '') {
     payload.password = form.value.password
@@ -287,7 +296,10 @@ onMounted(fetchServer)
                 required
               />
             </FormField>
-            <div class="host-port">
+            <p v-if="isNode" class="form-hint">
+              This server is a relay node. Its address and login are managed by the node.
+            </p>
+            <div v-if="dials" class="host-port">
               <FormField class="flex-2" label="Host" field="host">
                 <input
                   v-model="form.host"
@@ -309,7 +321,7 @@ onMounted(fetchServer)
                 />
               </FormField>
             </div>
-            <FormField field="username">
+            <FormField v-if="!isNode" field="username">
               <template #label>Username <span class="text-muted">(optional)</span></template>
               <input
                 v-model="form.username"
@@ -319,7 +331,7 @@ onMounted(fetchServer)
                 :disabled="!projStore.can('smtp:write')"
               />
             </FormField>
-            <FormField label="Password" field="password">
+            <FormField v-if="!isNode" label="Password" field="password">
               <input
                 v-model="form.password"
                 type="password"
@@ -329,7 +341,7 @@ onMounted(fetchServer)
                 :disabled="!projStore.can('smtp:write')"
               />
             </FormField>
-            <FormField label="Encryption" field="encryption">
+            <FormField v-if="dials" label="Encryption" field="encryption">
               <select
                 v-model="form.encryption"
                 class="form-select"

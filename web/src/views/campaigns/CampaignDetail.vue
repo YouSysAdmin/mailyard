@@ -9,6 +9,7 @@ import { useCampaignActions } from '../../composables/campaignActions'
 import { useProjectStore } from '../../stores/project'
 import { formatDate } from '../../composables/formatDate'
 import { useAutoRefresh } from '../../composables/useAutoRefresh'
+import { useLatest } from '../../composables/useLatest'
 import RefreshControl from '../../components/RefreshControl.vue'
 import LoadingBlock from '../../components/LoadingBlock.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
@@ -71,9 +72,16 @@ function onEdited() {
   void loadCampaign()
 }
 
+// A refresh already on its way when somebody presses Pause answers with
+// the status from before the press.
+const begin = useLatest()
+
 async function loadCampaign(quiet = false) {
+  const wanted = begin()
   try {
     const res = await campaignsApi.get(campaignId)
+    if (!wanted()) return
+
     campaign.value = res.data.campaign
     stats.value = res.data.stats ?? {}
     statsByVariant.value = res.data.stats_by_variant ?? {}

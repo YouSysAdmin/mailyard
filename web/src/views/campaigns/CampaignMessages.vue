@@ -18,6 +18,7 @@ import { emailsApi } from '../../api/emails'
 import { apiErrorMessage } from '../../api/client'
 import { useNotificationStore } from '../../stores/notification'
 import { formatDate } from '../../composables/formatDate'
+import { useLatest } from '../../composables/useLatest'
 import LoadingBlock from '../../components/LoadingBlock.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
@@ -55,37 +56,45 @@ function fetchPage(after: string) {
   })
 }
 
+const begin = useLatest()
+
 /**
  * The first page. Quiet keeps the rows on screen and raises no toast,
  * for the automatic refresh.
  */
 async function load(quiet = false) {
-  if (quiet && paged.value) return
+  if (quiet && (paged.value || loading.value || loadingMore.value)) return
 
+  const wanted = begin()
   if (!quiet) loading.value = true
   try {
     const res = await fetchPage('')
+    if (!wanted()) return
+
     messages.value = res.data.messages ?? []
     cursor.value = res.data.next_cursor ?? ''
     paged.value = false
   } catch (e) {
-    if (!quiet) notify.error(apiErrorMessage(e, 'Failed to load messages'))
+    if (!quiet && wanted()) notify.error(apiErrorMessage(e, 'Failed to load messages'))
   } finally {
-    if (!quiet) loading.value = false
+    if (!quiet && wanted()) loading.value = false
   }
 }
 
 async function more() {
-  if (!cursor.value || loadingMore.value) return
+  if (!cursor.value || loadingMore.value || loading.value) return
 
+  const wanted = begin()
   loadingMore.value = true
   try {
     const res = await fetchPage(cursor.value)
+    if (!wanted()) return
+
     messages.value = messages.value.concat(res.data.messages ?? [])
     cursor.value = res.data.next_cursor ?? ''
     paged.value = true
   } catch (e) {
-    notify.error(apiErrorMessage(e, 'Failed to load more messages'))
+    if (wanted()) notify.error(apiErrorMessage(e, 'Failed to load more messages'))
   } finally {
     loadingMore.value = false
   }
@@ -102,19 +111,25 @@ const opened = ref<CampaignMessage | null>(null)
 const email = ref<Email | null>(null)
 const loadingEmail = ref(false)
 
+const beginEmail = useLatest()
+
 async function open(msg: CampaignMessage) {
   if (!msg.email_id) return
 
+  const wanted = beginEmail()
   opened.value = msg
   email.value = null
   loadingEmail.value = true
   try {
-    email.value = (await emailsApi.get(msg.email_id)).data.email
+    const res = await emailsApi.get(msg.email_id)
+    if (wanted()) email.value = res.data.email
   } catch (e) {
+    if (!wanted()) return
+
     notify.error(apiErrorMessage(e, 'Failed to load the sent email'))
     opened.value = null
   } finally {
-    loadingEmail.value = false
+    if (wanted()) loadingEmail.value = false
   }
 }
 </script>

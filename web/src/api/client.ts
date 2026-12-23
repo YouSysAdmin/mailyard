@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { isLeaving, sessionExpired } from '../composables/session'
+import { activeProject, forgetProject } from './activeProject'
 
 // Two base paths, because the server has two surfaces and they are
 // split by what an operation IS rather than by who calls it.
@@ -30,20 +31,16 @@ export const appApi = axios.create({
   withCredentials: true,
 })
 
-// The active project is injected on every request. Stored as a plain
-// localStorage key so the interceptor works without importing the pinia
-// store (which would create an import cycle client -> store -> client).
-export const PROJECT_KEY = 'mailyard_project_id'
-
-// Installed on both clients. The project header is harmless where it
+// Installed on both clients. The active project goes on every request,
+// and which one that is belongs to the TAB - see activeProject. The header is harmless where it
 // is not read, and the session-expiry redirect has to fire wherever
 // the 401 arrives - a console page that only talks to /app/api would
 // otherwise sit there showing stale data.
 for (const client of [api, appApi]) {
   client.interceptors.request.use((config) => {
-    const stored = localStorage.getItem(PROJECT_KEY)
-    if (stored) {
-      config.headers['X-Mailyard-Project-Id'] = stored
+    const active = activeProject()
+    if (active) {
+      config.headers['X-Mailyard-Project-Id'] = active
     }
     return config
   })
@@ -63,7 +60,7 @@ for (const client of [api, appApi]) {
         // Drop client state only - calling logout() here would fire
         // another request that 401s in turn.
         localStorage.removeItem('mailyard_user')
-        localStorage.removeItem(PROJECT_KEY)
+        forgetProject()
         sessionExpired(apiErrorMessage(error, 'Your session has expired'))
       }
       return Promise.reject(error)
@@ -82,7 +79,7 @@ for (const client of [api, appApi]) {
 // A member of two projects downloading an attachment from the other
 // one got a 404 and no explanation.
 export function browserURL(path: string): string {
-  const proj = localStorage.getItem(PROJECT_KEY)
+  const proj = activeProject()
   const url = `/api/v1${path}`
   if (!proj) return url
   return `${url}${url.includes('?') ? '&' : '?'}project_id=${encodeURIComponent(proj)}`

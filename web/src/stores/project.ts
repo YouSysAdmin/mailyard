@@ -1,13 +1,14 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
-import { PROJECT_KEY } from '../api/client'
+import { activeProject, forgetProject, rememberProject } from '../api/activeProject'
 import { projectApi } from '../api/projects'
+import { useLatest } from '../composables/useLatest'
 import { useAuthStore } from './auth'
 import type { Project } from '../api/types'
 
 export const useProjectStore = defineStore('project', () => {
   const projects = ref<Project[]>([])
-  const currentProjectId = ref<string | null>(localStorage.getItem(PROJECT_KEY))
+  const currentProjectId = ref<string | null>(activeProject())
   // Whether the current user OWNS the active project, fetched lazily
   // from GET /projects/:id. Not a role - it is the one thing outside
   // the permission catalogue, carrying the acts no permission names.
@@ -100,35 +101,51 @@ export const useProjectStore = defineStore('project', () => {
     return isOwner.value
   })
 
+  // One counter for everything that decides which project is active and
+  // what may be done in it, so whichever was asked for last wins.
+  const beginAccess = useLatest()
+
+  // The project and the access to it change TOGETHER. Set apart, a page
+  // reloading on the new id asked can() while it still held nothing, and
+  // the dashboard skipped its emails and campaigns after every switch.
   async function setProject(projId: string | null) {
+    const wanted = beginAccess()
+    const held = projId ? await readAccess(projId) : null
+    if (!wanted()) return
+
     currentProjectId.value = projId
-    isOwner.value = false
-    permissions.value = []
-    accessFor.value = null
-    if (projId) {
-      localStorage.setItem(PROJECT_KEY, projId)
-      await fetchAccess()
-    } else {
-      localStorage.removeItem(PROJECT_KEY)
+    if (projId) rememberProject(projId)
+    else forgetProject()
+    hold(projId, held)
+  }
+
+  // What the caller holds in a project, or null when that could not be
+  // read.
+  async function readAccess(projId: string) {
+    try {
+      const res = await projectApi.get(projId)
+
+      return { owner: res.data.owner ?? false, permissions: res.data.permissions ?? [] }
+    } catch {
+      return null
     }
   }
 
-  async function fetchAccess(force = false) {
+  // A failed read leaves the caller holding nothing, which hides every
+  // gated item rather than showing links that will 403.
+  function hold(projId: string | null, held: Awaited<ReturnType<typeof readAccess>>) {
+    isOwner.value = held?.owner ?? false
+    permissions.value = held?.permissions ?? []
+    accessFor.value = held ? projId : null
+  }
+
+  async function fetchAccess() {
     const projId = currentProjectId.value
-    if (!projId) return
-    if (!force && accessFor.value === projId) return
-    try {
-      const res = await projectApi.get(projId)
-      isOwner.value = res.data.owner ?? false
-      permissions.value = res.data.permissions ?? []
-      accessFor.value = projId
-    } catch {
-      // A failed fetch leaves the caller holding nothing, which hides
-      // every gated item rather than showing links that will 403.
-      isOwner.value = false
-      permissions.value = []
-      accessFor.value = null
-    }
+    if (!projId || accessFor.value === projId) return
+
+    const wanted = beginAccess()
+    const held = await readAccess(projId)
+    if (wanted()) hold(projId, held)
   }
 
   // force is for the paths that CHANGED the list - creating a
@@ -182,6 +199,7 @@ export const useProjectStore = defineStore('project', () => {
   )
 
   function clear() {
+    beginAccess()
     projects.value = []
     access.value = {}
     canCreateProjects.value = false
@@ -190,7 +208,7 @@ export const useProjectStore = defineStore('project', () => {
     permissions.value = []
     accessFor.value = null
     loaded.value = false
-    localStorage.removeItem(PROJECT_KEY)
+    forgetProject()
   }
 
   return {

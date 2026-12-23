@@ -1,9 +1,10 @@
 // The shape a campaign form holds, and the one way it becomes a request.
 //
-// Creating and editing a campaign are the same eleven fields, and the
-// endpoint REBUILDS the record from the body, so a field one form sends
-// and the other forgets is silently cleared on save. `toPayload` is the
-// only place a draft becomes a request.
+// Creating and editing a campaign are the same eleven fields, and an
+// edit KEEPS whatever the body leaves out. So a field somebody emptied is
+// sent empty, never dropped, or the old value stays and the save still
+// reports success. `toPayload` is the only place a draft becomes a
+// request.
 import type { CampaignPayload } from '../../api/campaigns'
 import type { Campaign, CampaignVariant } from '../../api/types'
 import {
@@ -72,7 +73,9 @@ export function fromCampaign(c: Campaign): CampaignDraft {
     send_rate: c.send_rate,
     smtp_group: c.smtp_group ?? '',
     send_at_local_time: c.send_at_local_time,
-    template_data: c.template_data ? JSON.stringify(c.template_data, null, 2) : '',
+    template_data: Object.keys(c.template_data ?? {}).length
+      ? JSON.stringify(c.template_data, null, 2)
+      : '',
     headers: headersToRows(c.headers),
     ab_test_enabled: c.ab_test_enabled,
     unsubscribe_disabled: c.unsubscribe_disabled,
@@ -94,10 +97,10 @@ export function toPayload(d: CampaignDraft, variants: CampaignVariant[]): Campai
     from_name: d.from_name.trim(),
     reply_to: d.reply_to.trim(),
     template_id: d.template_id,
-    language: d.language.trim() || undefined,
-    template_data: d.template_data.trim() ? JSON.parse(d.template_data) : undefined,
-    // The endpoint rebuilds the record, so an empty object here CLEARS
-    // headers the campaign had - which is what removing every row means.
+    language: d.language.trim(),
+    template_data: d.template_data.trim() ? JSON.parse(d.template_data) : {},
+    // An empty object CLEARS headers the campaign had, which is what
+    // removing every row means.
     headers: rowsToHeaders(d.headers) ?? {},
     list_id: d.list_id,
     send_rate: d.send_rate,

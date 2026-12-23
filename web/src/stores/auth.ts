@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { authApi } from '../api/auth'
-import { PROJECT_KEY } from '../api/client'
+import { forgetProject } from '../api/activeProject'
 import type { User } from '../api/types'
 
 // The session lives in an HttpOnly cookie the browser attaches to every
@@ -70,7 +70,7 @@ export const useAuthStore = defineStore('auth', () => {
   function clearSession() {
     user.value = null
     localStorage.removeItem(USER_KEY)
-    localStorage.removeItem(PROJECT_KEY)
+    forgetProject()
   }
 
   async function logout() {

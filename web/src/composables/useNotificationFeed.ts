@@ -41,8 +41,10 @@ export function useNotificationFeed() {
   async function refreshBadge() {
     if (!watching.value) return
 
+    const asked = projects.currentProjectId
     try {
-      unread.value = (await notificationsApi.unread()).data.unread
+      const res = await notificationsApi.unread()
+      if (projects.currentProjectId === asked) unread.value = res.data.unread
     } catch {
       // The next tick tries again. A failed badge refresh is not worth
       // interrupting anybody over.
@@ -53,8 +55,11 @@ export function useNotificationFeed() {
   async function loadPanel() {
     if (!watching.value) return
 
+    const asked = projects.currentProjectId
     try {
       const res = await notificationsApi.list({ limit: PANEL_SIZE })
+      if (projects.currentProjectId !== asked) return
+
       items.value = res.data.notifications ?? []
       unread.value = res.data.unread
     } catch {

@@ -7,6 +7,7 @@ import { useNotificationStore } from '../../stores/notification'
 import { useProjectStore } from '../../stores/project'
 import { useConfirm } from '../../composables/useConfirm'
 import { formatDate } from '../../composables/formatDate'
+import { useLatest } from '../../composables/useLatest'
 import LoadingBlock from '../../components/LoadingBlock.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import PageHeader from '../../components/PageHeader.vue'
@@ -80,7 +81,10 @@ const showing = computed(() => {
 const hasPrev = computed(() => offset.value > 0)
 const hasNext = computed(() => offset.value + contacts.value.length < total.value)
 
+const begin = useLatest()
+
 async function load() {
+  const wanted = begin()
   loading.value = true
   try {
     const res = await contactsApi.list({
@@ -88,13 +92,17 @@ async function load() {
       limit: PAGE,
       offset: offset.value,
     })
+    if (!wanted()) return
+
     contacts.value = res.data.contacts ?? []
     total.value = res.data.total ?? 0
   } catch (e) {
+    if (!wanted()) return
+
     contacts.value = []
     notify.error(apiErrorMessage(e, 'Failed to load contacts'))
   } finally {
-    loading.value = false
+    if (wanted()) loading.value = false
   }
 }
 

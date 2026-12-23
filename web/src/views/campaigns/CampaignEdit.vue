@@ -6,9 +6,8 @@
 // built from, and changing them under those would make the record a lie.
 //
 // The fields are CampaignFields, shared with the create dialog, and the
-// body is built by toPayload. Both are shared on purpose: the endpoint
-// rebuilds the whole record from what it is sent, so a field one form
-// has and the other lacks is a field that editing silently clears.
+// body is built by toPayload. Both are shared on purpose: a field one
+// form has and the other lacks is a field that cannot be edited.
 import { ref } from 'vue'
 import { campaignsApi } from '../../api/campaigns'
 import { apiErrorMessage } from '../../api/client'

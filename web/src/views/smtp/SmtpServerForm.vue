@@ -91,7 +91,11 @@ watch(
 // The provider the form is on, and what it asks for. Everything the form
 // shows or requires follows from this.
 const provider = computed(() => props.providers.find((p) => p.id === form.value.provider) ?? null)
-const dials = computed(() => provider.value?.dial ?? true)
+// A relay node's address and login are the node's own. The server refuses
+// a save that names any of them, even unchanged, so they are neither
+// offered nor sent.
+const isNode = computed(() => !!props.server?.node_id)
+const dials = computed(() => !isNode.value && (provider.value?.dial ?? true))
 
 // Only the keys THIS provider declares, so a value left behind by
 // switching providers in the form is not stored.
@@ -118,7 +122,6 @@ async function save() {
 
   const payload: SMTPServerPayload = {
     name: form.value.name.trim(),
-    username: form.value.username.trim(),
     skip_dkim: form.value.skip_dkim,
     ses_topic_arn: form.value.ses_topic_arn.trim(),
     allowed_emails: parseLines(allowedEmailsText.value),
@@ -130,11 +133,12 @@ async function save() {
   // Only what this provider actually uses. Sending a host for a row
   // reached through an API would store a value nothing reads and that a
   // later change could read as real.
+  if (!isNode.value) payload.username = form.value.username.trim()
   if (dials.value) {
     payload.host = form.value.host.trim()
     payload.port = form.value.port
     payload.encryption = form.value.encryption
-  } else {
+  } else if (!isNode.value) {
     payload.provider_config = collectOptions()
   }
 
@@ -224,11 +228,14 @@ async function save() {
         :required="opt.required"
       />
     </FormField>
-    <FormField field="username" :hint="provider?.credential_hint">
+    <p v-if="isNode" class="form-hint">
+      This server is a relay node. Its address and login are managed by the node.
+    </p>
+    <FormField v-if="!isNode" field="username" :hint="provider?.credential_hint">
       <template #label>Username <span class="text-muted">(optional)</span></template>
       <input v-model="form.username" type="text" class="form-input" autocomplete="off" />
     </FormField>
-    <FormField field="password">
+    <FormField v-if="!isNode" field="password">
       <template #label>Password <span class="text-muted">(optional)</span></template>
       <input
         v-model="form.password"

@@ -91,13 +91,13 @@ const routes = [
         path: 'inbound-emails/:id',
         name: 'inbound-email-detail',
         component: () => import('../views/inbound/InboundEmails.vue'),
-        meta: { title: 'Inbound Email', permission: 'inbound:read' },
+        meta: { title: 'Inbound Email', shell: 'inbound', permission: 'inbound:read' },
       },
       {
         path: 'sandbox',
         name: 'sandbox',
         component: () => import('../views/sandbox/Sandbox.vue'),
-        meta: { title: 'Inbound Sandbox', permission: 'sandbox:read' },
+        meta: { title: 'Inbound Sandbox', shell: 'sandbox', permission: 'sandbox:read' },
       },
       {
         // The same page. The sandbox is a two-pane mail client, so an
@@ -107,7 +107,7 @@ const routes = [
         path: 'sandbox/:id',
         name: 'sandbox-message',
         component: () => import('../views/sandbox/Sandbox.vue'),
-        meta: { title: 'Sandbox Message', permission: 'sandbox:read' },
+        meta: { title: 'Sandbox Message', shell: 'sandbox', permission: 'sandbox:read' },
       },
       {
         path: 'domains',

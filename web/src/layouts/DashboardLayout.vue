@@ -116,7 +116,14 @@ function createProject() {
             </p>
           </EmptyState>
         </div>
-        <router-view v-else />
+        <!-- Keyed, so another record is another page. The router reuses a
+             component when only the id in the address changes, and a page
+             that read its record on arrival went on showing the first:
+             a duplicated campaign opened as its original. A route with a
+             shell keeps the page - see the router. -->
+        <router-view v-else v-slot="{ Component, route: shown }">
+          <component :is="Component" :key="shown.meta.shell ?? shown.path" />
+        </router-view>
       </main>
     </div>
 

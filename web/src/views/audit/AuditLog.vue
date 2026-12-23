@@ -7,6 +7,7 @@ import { useProjectStore } from '../../stores/project'
 import { useAuthStore } from '../../stores/auth'
 import { formatDate } from '../../composables/formatDate'
 import { useAutoRefresh } from '../../composables/useAutoRefresh'
+import { useLatest } from '../../composables/useLatest'
 import RefreshControl from '../../components/RefreshControl.vue'
 import LoadingBlock from '../../components/LoadingBlock.vue'
 import EmptyState from '../../components/EmptyState.vue'
@@ -35,23 +36,31 @@ const offset = ref(0)
 // driven by whether a full page came back.
 const hasMore = computed(() => events.value.length === PAGE)
 
+const begin = useLatest()
+
 async function load(quiet = false) {
+  // A refresh has nothing to add to a load already on its way.
+  if (quiet && loading.value) return
+
+  const wanted = begin()
   if (!quiet) loading.value = true
   try {
     const res =
       tab.value === 'project'
         ? await auditApi.projectLog(PAGE, offset.value)
         : await auditApi.securityLog(PAGE, offset.value, allAccounts.value)
+    if (!wanted()) return
+
     events.value = res.data.events ?? []
   } catch (e) {
     // A failed automatic refresh keeps the rows already on screen: they
     // are the last thing the trail actually said.
-    if (!quiet) {
+    if (!quiet && wanted()) {
       events.value = []
       notify.error(apiErrorMessage(e, 'Failed to load the audit log'))
     }
   } finally {
-    if (!quiet) loading.value = false
+    if (!quiet && wanted()) loading.value = false
   }
 }
 

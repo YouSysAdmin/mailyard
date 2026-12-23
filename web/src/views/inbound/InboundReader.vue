@@ -16,6 +16,7 @@ import { apiErrorMessage, browserURL } from '../../api/client'
 import { useNotificationStore } from '../../stores/notification'
 import { useProjectStore } from '../../stores/project'
 import { formatDate } from '../../composables/formatDate'
+import { useLatest } from '../../composables/useLatest'
 import { humanSize } from '../../composables/humanSize'
 import { quoteForReply, replyTo } from './reply'
 import LoadingBlock from '../../components/LoadingBlock.vue'
@@ -68,15 +69,21 @@ const viewerAttachments = computed<ViewerAttachment[]>(() => {
   }))
 })
 
+const begin = useLatest()
+
 async function load() {
+  const wanted = begin()
   loading.value = true
   try {
-    email.value = (await inboundApi.get(props.id)).data.inbound_email
+    const res = await inboundApi.get(props.id)
+    if (wanted()) email.value = res.data.inbound_email
   } catch (e) {
+    if (!wanted()) return
+
     email.value = null
     notify.error(apiErrorMessage(e, 'Failed to load the message'))
   } finally {
-    loading.value = false
+    if (wanted()) loading.value = false
   }
 }
 

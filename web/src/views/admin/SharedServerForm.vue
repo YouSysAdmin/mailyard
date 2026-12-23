@@ -56,13 +56,16 @@ function fromServer(srv: SharedSMTPServer | null) {
 const form = ref(fromServer(props.server))
 
 const provider = computed(() => props.providers.find((p) => p.id === form.value.provider) ?? null)
-const dials = computed(() => provider.value?.dial ?? true)
+// A relay node's address and login are the node's own. The server refuses
+// a save that names any of them, even unchanged, so they are neither
+// offered nor sent.
+const isNode = computed(() => !!props.server?.node_id)
+const dials = computed(() => !isNode.value && (provider.value?.dial ?? true))
 
 function payload(): SharedSMTPPayload {
   const f = form.value
   const out: SharedSMTPPayload = {
     name: f.name,
-    username: f.username,
     skip_dkim: f.skip_dkim,
     ses_topic_arn: f.ses_topic_arn.trim(),
     allowed_domains: f.allowed_domains_text
@@ -72,6 +75,7 @@ function payload(): SharedSMTPPayload {
     security_mode: f.security_mode,
     priority: Number(f.priority),
   }
+  if (!isNode.value) out.username = f.username
   if (f.password) out.password = f.password
 
   // Only what this provider uses - a row that never dials would carry a
@@ -81,7 +85,7 @@ function payload(): SharedSMTPPayload {
     out.host = f.host
     out.port = Number(f.port)
     out.encryption = f.encryption
-  } else {
+  } else if (!isNode.value) {
     const opts: Record<string, string> = {}
     for (const opt of provider.value?.options ?? []) {
       const v = (f.providerConfig[opt.key] ?? '').trim()
@@ -160,12 +164,15 @@ async function save() {
       <input v-model="form.providerConfig[opt.key]" class="form-input" :required="opt.required" />
     </FormField>
 
-    <FormField field="username" :hint="provider?.credential_hint">
+    <p v-if="isNode" class="form-hint">
+      This server is a relay node. Its address and login are managed by the node.
+    </p>
+    <FormField v-if="!isNode" field="username" :hint="provider?.credential_hint">
       <template #label>Username <span class="text-muted">(optional)</span></template>
       <input v-model="form.username" class="form-input" autocomplete="off" />
     </FormField>
 
-    <FormField field="password">
+    <FormField v-if="!isNode" field="password">
       <template #label>Password <span class="text-muted">(optional)</span></template>
       <input
         v-model="form.password"

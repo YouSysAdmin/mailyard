@@ -24,6 +24,7 @@ import { useNotificationStore } from '../../stores/notification'
 import { useProjectStore } from '../../stores/project'
 import { formatTimeParts } from '../../composables/formatDate'
 import { useAutoRefresh } from '../../composables/useAutoRefresh'
+import { useLatest } from '../../composables/useLatest'
 import RefreshControl from '../../components/RefreshControl.vue'
 import LoadingBlock from '../../components/LoadingBlock.vue'
 import EmptyState from '../../components/EmptyState.vue'
@@ -136,7 +137,14 @@ const keptForLabel = computed(() => {
   return parts.join(', ')
 })
 
-async function load(quiet = false) {
+const begin = useLatest()
+
+/** Answers whether what it read is what the page now shows. */
+async function load(quiet = false): Promise<boolean> {
+  // A refresh has nothing to add to a load already on its way.
+  if (quiet && loading.value) return false
+
+  const wanted = begin()
   if (!quiet) loading.value = true
   try {
     const res = await sandboxApi.list({
@@ -146,14 +154,21 @@ async function load(quiet = false) {
       sender: sender.value || undefined,
       recipient: recipient.value || undefined,
     })
+    if (!wanted()) return false
+
     emails.value = res.data.sandbox_emails ?? []
     total.value = res.data.total ?? emails.value.length
+    pagedBack.value = false
+
+    return true
   } catch (e) {
     // An automatic refresh that failed leaves the captures on screen.
-    if (!quiet) notify.error(apiErrorMessage(e, 'Failed to load the sandbox'))
+    if (!quiet && wanted()) notify.error(apiErrorMessage(e, 'Failed to load the sandbox'))
   } finally {
-    if (!quiet) loading.value = false
+    if (!quiet && wanted()) loading.value = false
   }
+
+  return false
 }
 
 async function loadInfo() {
@@ -197,6 +212,9 @@ async function inboxesChanged() {
 }
 
 async function loadMore() {
+  if (loadingMore.value || loading.value) return
+
+  const wanted = begin()
   loadingMore.value = true
   try {
     const res = await sandboxApi.list({
@@ -206,11 +224,13 @@ async function loadMore() {
       sender: sender.value || undefined,
       recipient: recipient.value || undefined,
     })
+    if (!wanted()) return
+
     emails.value = emails.value.concat(res.data.sandbox_emails ?? [])
     pagedBack.value = true
     total.value = res.data.total ?? total.value
   } catch (e) {
-    notify.error(apiErrorMessage(e, 'Failed to load more messages'))
+    if (wanted()) notify.error(apiErrorMessage(e, 'Failed to load more messages'))
   } finally {
     loadingMore.value = false
   }
@@ -278,7 +298,7 @@ function formatCaptured(date: string): string {
 // would ask three questions to answer one.
 const { refreshing, refresh, auto, paused, everySeconds } = useAutoRefresh(() => load(true), {
   storageKey: 'mailyard.autorefresh.sandbox',
-  pauseWhen: () => pagedBack.value,
+  pauseWhen: () => pagedBack.value || loadingMore.value,
 })
 
 // Landing on /sandbox with captures already loaded opens the newest one,
@@ -296,9 +316,8 @@ watch(
 // page that comes back does not hold it, which is what lets a switch to
 // the inbox the open message belongs to keep it open.
 watch([inbox, sender, recipient], async () => {
-  pagedBack.value = false
-  await load()
-  if (selectedId.value && !emails.value.some((e) => e.id === selectedId.value)) go('')
+  const shown = await load()
+  if (shown && selectedId.value && !emails.value.some((e) => e.id === selectedId.value)) go('')
 })
 
 onMounted(() => {

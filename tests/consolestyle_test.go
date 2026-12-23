@@ -96,6 +96,15 @@ func TestTheConsoleDoesOneThingOneWay(t *testing.T) {
 				"got the previous one's projects, menu and a 400 per page",
 		},
 		{
+			// The quoted key covers both storages, whichever is reached for.
+			name:    "the active project's storage key, outside api/activeProject.ts",
+			pattern: regexp.MustCompile(`['"` + "`" + `]mailyard_project_id`),
+			skip:    "api/activeProject.ts",
+			why: "activeProject() is the project of THIS TAB. Read back out of localStorage,\n" +
+				"which every tab shares, a switch in one tab redirected the requests of\n" +
+				"the others",
+		},
+		{
 			name:    "a hand-rolled refresh timer",
 			pattern: regexp.MustCompile(`setInterval\(`),
 			skip:    "composables/useAutoRefresh.ts",

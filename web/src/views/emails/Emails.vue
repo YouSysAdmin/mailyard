@@ -8,6 +8,7 @@ import { useProjectStore } from '../../stores/project'
 import type { Email } from '../../api/types'
 import { formatDate } from '../../composables/formatDate'
 import { useAutoRefresh } from '../../composables/useAutoRefresh'
+import { useLatest } from '../../composables/useLatest'
 import RefreshControl from '../../components/RefreshControl.vue'
 import LoadingBlock from '../../components/LoadingBlock.vue'
 import EmptyState from '../../components/EmptyState.vue'
@@ -50,7 +51,13 @@ const STATUS_OPTIONS = [
   { value: 'cancelled', label: 'Cancelled' },
 ]
 
+const begin = useLatest()
+
 async function load(quiet = false) {
+  // A refresh has nothing to add to a load already on its way.
+  if (quiet && loading.value) return
+
+  const wanted = begin()
   if (!quiet) loading.value = true
   try {
     const res = await emailsApi.list({
@@ -58,19 +65,24 @@ async function load(quiet = false) {
       search: search.value || undefined,
       limit: PAGE_SIZE,
     })
+    if (!wanted()) return
+
     emails.value = res.data.emails ?? []
     nextCursor.value = res.data.next_cursor ?? ''
+    pagedBack.value = false
   } catch (e) {
     // A failed automatic refresh is not worth a toast every ten
     // seconds - the rows on screen are still the last good answer.
-    if (!quiet) notify.error(apiErrorMessage(e, 'Failed to load emails'))
+    if (!quiet && wanted()) notify.error(apiErrorMessage(e, 'Failed to load emails'))
   } finally {
-    if (!quiet) loading.value = false
+    if (!quiet && wanted()) loading.value = false
   }
 }
 
 async function loadMore() {
-  if (!nextCursor.value || loadingMore.value) return
+  if (!nextCursor.value || loadingMore.value || loading.value) return
+
+  const wanted = begin()
   loadingMore.value = true
   try {
     const res = await emailsApi.list({
@@ -79,11 +91,13 @@ async function loadMore() {
       limit: PAGE_SIZE,
       cursor: nextCursor.value,
     })
+    if (!wanted()) return
+
     emails.value = emails.value.concat(res.data.emails ?? [])
     pagedBack.value = true
     nextCursor.value = res.data.next_cursor ?? ''
   } catch (e) {
-    notify.error(apiErrorMessage(e, 'Failed to load more emails'))
+    if (wanted()) notify.error(apiErrorMessage(e, 'Failed to load more emails'))
   } finally {
     loadingMore.value = false
   }
@@ -107,21 +121,15 @@ function clearSearch() {
 // reading history is worse than stale data.
 const { refreshing, refresh, auto, paused, everySeconds } = useAutoRefresh(() => load(true), {
   storageKey: 'mailyard.autorefresh.emails',
-  pauseWhen: () => pagedBack.value,
+  pauseWhen: () => pagedBack.value || loadingMore.value,
 })
 
 onMounted(() => load())
-watch(status, () => {
-  pagedBack.value = false
-  load()
-})
+watch(status, () => load())
 // Reload when the active project changes.
 watch(
   () => projStore.currentProjectId,
-  () => {
-    pagedBack.value = false
-    load()
-  },
+  () => load(),
 )
 
 async function retryEmail(em: Email) {

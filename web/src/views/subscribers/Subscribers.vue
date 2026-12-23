@@ -19,6 +19,7 @@ import { useFieldErrors } from '../../composables/fieldErrors'
 import { useNotificationStore } from '../../stores/notification'
 import { useProjectStore } from '../../stores/project'
 import { formatDate } from '../../composables/formatDate'
+import { useLatest } from '../../composables/useLatest'
 import Pagination from '../../components/Pagination.vue'
 import LoadingBlock from '../../components/LoadingBlock.vue'
 import EmptyState from '../../components/EmptyState.vue'
@@ -83,7 +84,10 @@ const draft = ref<{
 } | null>(null)
 const saving = ref(false)
 
+const begin = useLatest()
+
 async function load() {
+  const wanted = begin()
   loading.value = true
   try {
     const res = await subscribersApi.list({
@@ -92,12 +96,14 @@ async function load() {
       limit: PAGE,
       offset: page.value * PAGE,
     })
+    if (!wanted()) return
+
     rows.value = res.data.subscribers ?? []
     total.value = res.data.total ?? 0
   } catch (e) {
-    notify.error(apiErrorMessage(e, 'Failed to load the subscribers'))
+    if (wanted()) notify.error(apiErrorMessage(e, 'Failed to load the subscribers'))
   } finally {
-    loading.value = false
+    if (wanted()) loading.value = false
   }
 }
 

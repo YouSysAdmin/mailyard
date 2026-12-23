@@ -1,4 +1,5 @@
 import { computed, ref, type Ref } from 'vue'
+import { useLatest } from './useLatest'
 
 export interface Pageable {
   current_page: number
@@ -57,28 +58,43 @@ export function useKeysetPager<T>(
   const cursor = ref('')
   const hasMore = computed(() => cursor.value !== '')
 
+  // A superseded answer is dropped here, its failure included, so a
+  // caller only ever hears about the request the page is waiting for.
+  const begin = useLatest()
+
   // reload starts over. Any filter or search change has to go through
   // it: a cursor names a position in one ordering, so carrying it
   // across a filter change would resume in the middle of a result set
   // that no longer exists.
   async function reload() {
+    const wanted = begin()
     loading.value = true
     try {
       const res = await fetchPage('')
+      if (!wanted()) return
+
       items.value = res.items
       cursor.value = res.next
+    } catch (e) {
+      if (wanted()) throw e
     } finally {
-      loading.value = false
+      if (wanted()) loading.value = false
     }
   }
 
   async function loadMore() {
-    if (!cursor.value || loadingMore.value) return
+    if (!cursor.value || loadingMore.value || loading.value) return
+
+    const wanted = begin()
     loadingMore.value = true
     try {
       const res = await fetchPage(cursor.value)
+      if (!wanted()) return
+
       items.value = items.value.concat(res.items)
       cursor.value = res.next
+    } catch (e) {
+      if (wanted()) throw e
     } finally {
       loadingMore.value = false
     }

@@ -16,6 +16,7 @@ import { apiErrorMessage, browserURL } from '../../api/client'
 import { useNotificationStore } from '../../stores/notification'
 import { useProjectStore } from '../../stores/project'
 import { formatDate } from '../../composables/formatDate'
+import { useLatest } from '../../composables/useLatest'
 import { humanSize } from '../../composables/humanSize'
 import LoadingBlock from '../../components/LoadingBlock.vue'
 import MessageReader from '../../components/MessageReader.vue'
@@ -53,16 +54,26 @@ const viewerAttachments = computed<ViewerAttachment[]>(() => {
   return (e.attachments ?? []).map((a, i) => ({ ...a, url: sandboxApi.attachmentUrl(e.id, i) }))
 })
 
+const begin = useLatest()
+const beginRaw = useLatest()
+
 async function load() {
+  const wanted = begin()
+  // Whatever raw source is still on its way is the previous message's.
+  beginRaw()
   loading.value = true
   raw.value = ''
+  rawLoading.value = false
   try {
-    email.value = (await sandboxApi.get(props.id)).data.sandbox_email
+    const res = await sandboxApi.get(props.id)
+    if (wanted()) email.value = res.data.sandbox_email
   } catch (e) {
+    if (!wanted()) return
+
     email.value = null
     notify.error(apiErrorMessage(e, 'Failed to load the message'))
   } finally {
-    loading.value = false
+    if (wanted()) loading.value = false
   }
 }
 
@@ -75,19 +86,25 @@ async function onTab(tab: string) {
 async function loadRaw() {
   if (raw.value || rawLoading.value) return
 
+  const wanted = beginRaw()
   rawLoading.value = true
   try {
     const res = await sandboxApi.raw(props.id)
+    if (!wanted()) return
+
     raw.value = typeof res.data === 'string' ? res.data : String(res.data)
   } catch (e) {
-    notify.error(apiErrorMessage(e, 'Failed to load the raw message'))
+    if (wanted()) notify.error(apiErrorMessage(e, 'Failed to load the raw message'))
   } finally {
-    rawLoading.value = false
+    if (wanted()) rawLoading.value = false
   }
 }
 
 async function copyRaw() {
   await loadRaw()
+  // Not read, or read for a message no longer open.
+  if (!raw.value) return
+
   try {
     await navigator.clipboard.writeText(raw.value)
     notify.success('Raw message copied')
@@ -97,10 +114,11 @@ async function copyRaw() {
 }
 
 async function remove() {
+  const id = props.id
   try {
-    await sandboxApi.remove(props.id)
+    await sandboxApi.remove(id)
     // The list owns the selection, so it decides what to show next.
-    emit('deleted', props.id)
+    emit('deleted', id)
   } catch (e) {
     notify.error(apiErrorMessage(e, 'Failed to delete the message'))
   }

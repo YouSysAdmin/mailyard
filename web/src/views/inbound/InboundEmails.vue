@@ -19,6 +19,7 @@ import { useProjectStore } from '../../stores/project'
 import { useConfirm } from '../../composables/useConfirm'
 import { formatTimeParts } from '../../composables/formatDate'
 import { useAutoRefresh } from '../../composables/useAutoRefresh'
+import { useLatest } from '../../composables/useLatest'
 import RefreshControl from '../../components/RefreshControl.vue'
 import LoadingBlock from '../../components/LoadingBlock.vue'
 import EmptyState from '../../components/EmptyState.vue'
@@ -98,18 +99,27 @@ function search(terms: MessageSearchTerms) {
   recipient.value = terms.recipient
 }
 
+const begin = useLatest()
+
 async function load(quiet = false) {
+  // A refresh has nothing to add to a load already on its way.
+  if (quiet && loading.value) return
+
+  const wanted = begin()
   if (!quiet) loading.value = true
   try {
     const res = await inboundApi.list({ ...filterParams(), limit: PAGE_SIZE })
+    if (!wanted()) return
+
     emails.value = res.data.inbound_emails ?? []
     nextCursor.value = res.data.next_cursor ?? ''
+    pagedBack.value = false
   } catch (e) {
     // A failed automatic refresh leaves the last good rows on screen
     // rather than raising a toast every ten seconds.
-    if (!quiet) notify.error(apiErrorMessage(e, 'Failed to load inbound emails'))
+    if (!quiet && wanted()) notify.error(apiErrorMessage(e, 'Failed to load inbound emails'))
   } finally {
-    if (!quiet) loading.value = false
+    if (!quiet && wanted()) loading.value = false
   }
 }
 
@@ -123,8 +133,9 @@ async function loadStats() {
 }
 
 async function loadMore() {
-  if (!nextCursor.value || loadingMore.value) return
+  if (!nextCursor.value || loadingMore.value || loading.value) return
 
+  const wanted = begin()
   loadingMore.value = true
   try {
     const res = await inboundApi.list({
@@ -132,11 +143,13 @@ async function loadMore() {
       limit: PAGE_SIZE,
       cursor: nextCursor.value,
     })
+    if (!wanted()) return
+
     emails.value = emails.value.concat(res.data.inbound_emails ?? [])
     pagedBack.value = true
     nextCursor.value = res.data.next_cursor ?? ''
   } catch (e) {
-    notify.error(apiErrorMessage(e, 'Failed to load more inbound emails'))
+    if (wanted()) notify.error(apiErrorMessage(e, 'Failed to load more inbound emails'))
   } finally {
     loadingMore.value = false
   }
@@ -201,7 +214,7 @@ function formatReceived(date: string): string {
 // text they are looking at.
 const { refreshing, refresh, auto, paused, everySeconds } = useAutoRefresh(() => loadAll(true), {
   storageKey: 'mailyard.autorefresh.inbound',
-  pauseWhen: () => pagedBack.value,
+  pauseWhen: () => pagedBack.value || loadingMore.value,
 })
 
 // Landing on the list with messages already loaded opens the newest one.
@@ -215,7 +228,6 @@ watch(
 )
 
 watch([status, sender, recipient], () => {
-  pagedBack.value = false
   // The rows AND the selection belong to the PREVIOUS filter, and both
   // go before the load. The selection, so the auto-select watch can
   // open the newest message of the new filter - and so an empty answer
@@ -232,10 +244,7 @@ watch([status, sender, recipient], () => {
 
 watch(
   () => projStore.currentProjectId,
-  () => {
-    pagedBack.value = false
-    loadAll()
-  },
+  () => loadAll(),
 )
 
 onMounted(() => loadAll())
