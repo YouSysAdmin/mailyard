@@ -31,7 +31,10 @@ func (s *Store) RecomputeDaily(ctx context.Context, days int) error {
 		return fmt.Errorf("recompute window must be positive, got %d", days)
 	}
 
-	since := time.Now().UTC().AddDate(0, 0, -days)
+	// From midnight, so the first day of the window is counted whole. A
+	// window starting at the time of day replaced that day's count with
+	// the part of it after that hour.
+	since := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -days)
 
 	tx, err := s.DB().BeginTx(ctx, nil)
 	if err != nil {
@@ -104,14 +107,25 @@ func (s *Store) RecomputeDaily(ctx context.Context, days int) error {
 		return nil
 	}
 
-	floor := since
-	if oldest.Time.After(floor) {
-		floor = oldest.Time
+	if _, err := tx.ExecContext(ctx, s.Q(`
+        DELETE FROM email_daily WHERE day > (?::timestamptz AT TIME ZONE 'UTC')::date`), oldest.Time); err != nil {
+		return fmt.Errorf("clear the window: %w", err)
 	}
 
+	// The oldest day the source holds may be half purged, or it may be
+	// the first day anybody sent. Told apart by the count: a purge only
+	// takes rows away, so a project whose stored day holds more than the
+	// source does keeps the stored one.
 	if _, err := tx.ExecContext(ctx, s.Q(`
-        DELETE FROM email_daily WHERE day >= (?::timestamptz AT TIME ZONE 'UTC')::date`), floor); err != nil {
-		return fmt.Errorf("clear the window: %w", err)
+        DELETE FROM email_daily d
+        WHERE d.day = (?::timestamptz AT TIME ZONE 'UTC')::date
+          AND (SELECT SUM(s.n) FROM email_daily s
+               WHERE s.project_id = d.project_id AND s.day = d.day)
+           <= (SELECT COUNT(*) FROM emails e
+               WHERE e.project_id = d.project_id AND NOT e.system
+                 AND e.created_at >= (d.day::timestamp AT TIME ZONE 'UTC')
+                 AND e.created_at < ((d.day + 1)::timestamp AT TIME ZONE 'UTC'))`), oldest.Time); err != nil {
+		return fmt.Errorf("clear the oldest day: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, s.Q(`
@@ -124,8 +138,15 @@ func (s *Store) RecomputeDaily(ctx context.Context, days int) error {
         SELECT project_id, (created_at AT TIME ZONE 'UTC')::date, status, COUNT(*)
         FROM emails
         WHERE created_at >= ? AND NOT system
+          -- The oldest day of a project that kept its stored count.
+          AND NOT EXISTS (
+              SELECT 1 FROM email_daily k
+              WHERE k.project_id = emails.project_id
+                AND k.day = (?::timestamptz AT TIME ZONE 'UTC')::date
+                AND k.day = (emails.created_at AT TIME ZONE 'UTC')::date
+          )
         GROUP BY project_id, (created_at AT TIME ZONE 'UTC')::date, status
-        ON CONFLICT (project_id, day, status) DO UPDATE SET n = EXCLUDED.n`), since); err != nil {
+        ON CONFLICT (project_id, day, status) DO UPDATE SET n = EXCLUDED.n`), since, oldest.Time); err != nil {
 		return fmt.Errorf("recompute the window: %w", err)
 	}
 
