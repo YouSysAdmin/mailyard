@@ -4,6 +4,7 @@ package relayagent
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -31,6 +33,11 @@ import (
 type Spool struct {
 	db  *bolt.DB
 	dir string
+
+	// sweep is held for reading while a message is between its file and
+	// its queue entry, and for writing by the orphan sweep, to which a
+	// file in between looks like an orphan.
+	sweep sync.RWMutex
 }
 
 var (
@@ -133,12 +140,59 @@ func OpenSpool(dir string) (*Spool, error) {
 		return nil, fmt.Errorf("init spool: %w", err)
 	}
 
+	// The two directories and the database are entries of this one.
+	if err := syncDir(dir); err != nil {
+		_ = db.Close()
+
+		return nil, fmt.Errorf("sync spool directory: %w", err)
+	}
+
 	return &Spool{db: db, dir: dir}, nil
 }
 
 // Close releases the spool database. Nothing is lost - the queue is on
 // disk, not in memory.
 func (s *Spool) Close() error { return s.db.Close() }
+
+// writeBody writes a message file and does not return before the disk has
+// it. The queue entry that follows is synced by bbolt, so without this a
+// power cut could keep the entry and lose the bytes, after the 250.
+func writeBody(path string, body []byte) (err error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+
+	defer func() {
+		if err != nil {
+			_ = os.Remove(path)
+		}
+	}()
+
+	_, werr := f.Write(body)
+	if werr == nil {
+		werr = f.Sync()
+	}
+
+	if err := cmp.Or(werr, f.Close()); err != nil {
+		return err
+	}
+
+	return syncDir(filepath.Dir(path))
+}
+
+// syncDir makes the names in a directory durable. A file's own sync
+// covers its bytes and not the entry that finds them.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = d.Close() }()
+
+	return d.Sync()
+}
 
 func (s *Spool) bodyPath(id string) string {
 	return filepath.Join(s.dir, "data", id+".eml")
@@ -152,8 +206,11 @@ func (s *Spool) bodyPath(id string) string {
 // at bytes that do not exist - a message the node would retry for
 // three days and never send.
 func (s *Spool) Put(m *Message, body []byte) error {
+	s.sweep.RLock()
+	defer s.sweep.RUnlock()
+
 	path := s.bodyPath(m.ID)
-	if err := os.WriteFile(path, body, 0o600); err != nil {
+	if err := writeBody(path, body); err != nil {
 		return fmt.Errorf("write message body: %w", err)
 	}
 
@@ -358,8 +415,11 @@ func (s *Spool) receivedPath(id string) string {
 // ours - and the link to the platform, which is the unreliable part of
 // this whole arrangement, has not been touched yet.
 func (s *Spool) PutReceived(m *Received, body []byte) error {
+	s.sweep.RLock()
+	defer s.sweep.RUnlock()
+
 	path := s.receivedPath(m.ID)
-	if err := os.WriteFile(path, body, 0o600); err != nil {
+	if err := writeBody(path, body); err != nil {
 		return fmt.Errorf("write received message: %w", err)
 	}
 
@@ -557,6 +617,9 @@ func (s *Spool) SweepOrphans() (int, error) {
 }
 
 func (s *Spool) sweepDir(bucket []byte, dir string) (int, error) {
+	s.sweep.Lock()
+	defer s.sweep.Unlock()
+
 	known := map[string]bool{}
 	err := s.db.View(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucket).ForEach(func(k, _ []byte) error {
