@@ -6,6 +6,7 @@ import { apiErrorMessage } from '../../api/client'
 import { useNotificationStore } from '../../stores/notification'
 import { useProjectStore } from '../../stores/project'
 import { useConfirm } from '../../composables/useConfirm'
+import { composeEmail } from '../../composables/composeEmail'
 import { formatDate } from '../../composables/formatDate'
 import { useLatest } from '../../composables/useLatest'
 import LoadingBlock from '../../components/LoadingBlock.vue'
@@ -144,7 +145,17 @@ onMounted(load)
 // about templates, attachments, server groups and scheduling, and a
 // modal would either duplicate all of that or quietly offer less.
 function composeTo(email: string) {
-  router.push({ name: 'email-send', query: { to: email } })
+  composeEmail(router, { to: email })
+}
+
+// hasActions says whether the row has anything to offer this member, so
+// the menu does not open on nothing.
+function hasActions(c: Contact): boolean {
+  return (
+    (!c.suppressed && projStore.can('emails:write')) ||
+    projStore.can('subscribers:write') ||
+    projStore.can('contacts:delete')
+  )
 }
 
 // addAsSubscriber opens the subscriber form with this contact filled in.
@@ -232,12 +243,12 @@ function addAsSubscriber(c: Contact) {
                 <td>{{ formatDate(c.last_sent_at, 'Never') }}</td>
                 <td class="text-right">
                   <div class="table-actions">
-                    <ActionMenu>
+                    <ActionMenu v-if="hasActions(c)">
                       <!-- Suppressed means we will not send to this
                            address, so offering to compose one is offering
                            a message that gets dropped at accept time. -->
                       <button
-                        v-if="!c.suppressed"
+                        v-if="!c.suppressed && projStore.can('emails:write')"
                         type="button"
                         class="action-menu-item"
                         role="menuitem"

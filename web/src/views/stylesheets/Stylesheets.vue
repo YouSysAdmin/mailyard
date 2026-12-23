@@ -5,7 +5,7 @@
 // ON the elements, and the same rules usually serve every template a
 // project has - so writing them once and naming them from a version is
 // both less to maintain and what the renderer wants.
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { stylesheetsApi } from '../../api/stylesheets'
 import { apiErrorMessage } from '../../api/client'
 import type { Stylesheet } from '../../api/types'
@@ -24,6 +24,12 @@ import FormField from '../../components/FormField.vue'
 
 const notify = useNotificationStore()
 const projects = useProjectStore()
+
+// Editing and deleting are separate grants, and either one has a button
+// in the last column.
+const rowActions = computed(
+  () => projects.can('templates:write') || projects.can('templates:delete'),
+)
 const { confirm } = useConfirm()
 const { capture, clear } = useFieldErrors()
 
@@ -120,7 +126,7 @@ void load()
                 <th>Name</th>
                 <th>Created</th>
                 <th>Last changed</th>
-                <th v-if="projects.can('templates:write')" class="text-right"></th>
+                <th v-if="rowActions" class="text-right"></th>
               </tr>
             </thead>
             <tbody>
@@ -133,9 +139,15 @@ void load()
                   <span v-if="sheet.updated_at">{{ formatDate(sheet.updated_at) }}</span>
                   <span v-else class="text-muted">-</span>
                 </td>
-                <td v-if="projects.can('templates:write')" class="text-right">
+                <td v-if="rowActions" class="text-right">
                   <div class="table-actions">
-                    <button class="btn btn-secondary btn-sm" @click="open(sheet)">Edit</button>
+                    <button
+                      v-if="projects.can('templates:write')"
+                      class="btn btn-secondary btn-sm"
+                      @click="open(sheet)"
+                    >
+                      Edit
+                    </button>
                     <button
                       v-if="projects.can('templates:delete')"
                       class="btn btn-danger btn-sm"

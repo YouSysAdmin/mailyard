@@ -266,15 +266,15 @@ void start()
         <button class="btn btn-secondary" :disabled="actionBusy" @click="duplicateCampaign">
           Duplicate
         </button>
-        <button
-          v-if="projStore.can('campaigns:delete') && canDelete"
-          class="btn btn-danger"
-          :disabled="actionBusy"
-          @click="deleteCampaign"
-        >
-          Delete
-        </button>
       </template>
+      <button
+        v-if="projStore.can('campaigns:delete') && canDelete"
+        class="btn btn-danger"
+        :disabled="actionBusy"
+        @click="deleteCampaign"
+      >
+        Delete
+      </button>
     </PageHeader>
 
     <LoadingBlock v-if="loading" />

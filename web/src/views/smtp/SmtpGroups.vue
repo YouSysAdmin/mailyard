@@ -144,11 +144,13 @@ onMounted(load)
               <template v-if="g.description"> - {{ g.description }}</template>
             </p>
           </div>
-          <div v-if="canEdit" class="table-actions">
-            <button v-if="!g.is_default" class="btn btn-secondary btn-sm" @click="makeDefault(g)">
-              Make default
-            </button>
-            <button class="btn btn-secondary btn-sm" @click="openEdit(g)">Edit</button>
+          <div class="table-actions">
+            <template v-if="canEdit">
+              <button v-if="!g.is_default" class="btn btn-secondary btn-sm" @click="makeDefault(g)">
+                Make default
+              </button>
+              <button class="btn btn-secondary btn-sm" @click="openEdit(g)">Edit</button>
+            </template>
             <button
               v-if="!g.is_default && canDelete"
               class="btn btn-danger btn-sm"

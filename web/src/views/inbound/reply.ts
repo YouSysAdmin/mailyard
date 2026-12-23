@@ -6,8 +6,9 @@
 import { formatDate } from '../../composables/formatDate'
 import type { InboundEmail } from '../../api/inbound'
 
-/** Lines of the original kept in the quotation. */
+/** Lines, and characters, of the original kept in the quotation. */
 const MAX_LINES = 200
+const MAX_CHARS = 50_000
 
 /**
  * Where a reply goes: Reply-To, else the sender, as a bare address.
@@ -33,15 +34,17 @@ export function replyTo(src: InboundEmail): string {
  * of the compose box and grow without limit with each round trip.
  */
 export function quoteForReply(src: InboundEmail): string {
-  const body = (src.text_body ?? '').trim()
-  if (!body) return ''
+  const text = (src.text_body ?? '').trim()
+  if (!text) return ''
+
+  const body = text.slice(0, MAX_CHARS)
 
   const when = formatDate(src.received_at, '')
   const attribution = when ? `On ${when}, ${src.sender} wrote:` : `${src.sender} wrote:`
 
   const lines = body.split(/\r?\n/)
   const kept = lines.slice(0, MAX_LINES).map((l) => (l ? `> ${l}` : '>'))
-  if (lines.length > MAX_LINES) kept.push('> [...]')
+  if (lines.length > MAX_LINES || body.length < text.length) kept.push('> [...]')
 
   return `${attribution}\n${kept.join('\n')}`
 }

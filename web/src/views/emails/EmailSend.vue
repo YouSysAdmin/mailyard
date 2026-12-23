@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import {
   emailsApi,
   type SendEmailPayload,
@@ -23,11 +23,11 @@ import FormField from '../../components/FormField.vue'
 import AttachmentPicker, { type PendingAttachment } from './AttachmentPicker.vue'
 import HeaderEditor from '../../components/HeaderEditor.vue'
 import { type HeaderRow, headerRowsProblem, rowsToHeaders } from '../../composables/headerRows'
+import { composeDraft } from '../../composables/composeEmail'
 import { useFieldErrors } from '../../composables/fieldErrors'
 import Notice from '../../components/Notice.vue'
 
 const router = useRouter()
-const route = useRoute()
 const notify = useNotificationStore()
 const projStore = useProjectStore()
 
@@ -125,33 +125,29 @@ function attachmentPayload(): EmailAttachment[] | undefined {
   }))
 }
 
-// Prefill from the query string.
+// Prefill from the draft another page handed over.
 //
 // The compose form is reached from a contact, a subscriber, or a
 // reply to received mail, and each of those already knows the
-// recipient. Handing it over in the URL reuses this whole page -
+// recipient. Handing it over reuses this whole page -
 // templates, attachments, server groups, scheduling - instead of
 // growing a second, poorer compose form in a modal.
 //
-// in_reply_to becomes the threading headers. Without them a reply
+// inReplyTo becomes the threading headers. Without them a reply
 // arrives as a new conversation, which for somebody who wrote to a
 // no-reply address is exactly the confusion being fixed.
-function prefillFromQuery() {
-  const one = (v: unknown): string => (typeof v === 'string' ? v : '')
-
-  const to = one(route.query.to)
-  if (to) recipientsText.value = to
+function prefillFromDraft() {
+  const draft = composeDraft()
+  if (draft.to) recipientsText.value = draft.to
 
   // Replying from the address the mail was sent TO is the whole point
   // when that address was a no-reply nobody watches. Prefilled, not
   // forced: the server still decides whether this project may send as
   // it, and a rejection there says so plainly.
-  const sender = one(route.query.from)
-  if (sender) from.value = sender
+  if (draft.from) from.value = draft.from
 
-  const subj = one(route.query.subject)
-  if (subj) {
-    subject.value = subj
+  if (draft.subject) {
+    subject.value = draft.subject
     // A prefilled subject means raw mode - a template would overwrite
     // it with its own.
     mode.value = 'raw'
@@ -161,13 +157,12 @@ function prefillFromQuery() {
   // starts on an empty first line and the reply is written above the
   // quote - which is what every mail client does and what the person
   // receiving it expects to read first.
-  const quote = one(route.query.quote)
-  if (quote) {
-    text.value = `\n\n${quote}`
+  if (draft.quote) {
+    text.value = `\n\n${draft.quote}`
     mode.value = 'raw'
   }
 
-  const replyTo = one(route.query.in_reply_to)
+  const replyTo = draft.inReplyTo
   if (replyTo) {
     // References is what most clients actually thread on, and a
     // single-message thread makes it identical to In-Reply-To.
@@ -180,7 +175,7 @@ function prefillFromQuery() {
 }
 
 onMounted(async () => {
-  prefillFromQuery()
+  prefillFromDraft()
   emailsApi
     .limits()
     .then((res) => {

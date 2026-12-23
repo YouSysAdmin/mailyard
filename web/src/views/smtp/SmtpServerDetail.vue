@@ -262,13 +262,15 @@ onMounted(fetchServer)
               </div>
             </div>
           </div>
-          <div v-if="projStore.can('smtp:write')" class="flex gap-2 mt-5">
-            <button class="btn btn-secondary" :disabled="testing" @click="testServer">
-              {{ testing ? 'Testing...' : 'Test Connection' }}
-            </button>
-            <button class="btn btn-secondary" :disabled="toggling" @click="toggleStatus">
-              {{ server.status === 'disabled' ? 'Enable' : 'Disable' }}
-            </button>
+          <div class="flex gap-2 mt-5">
+            <template v-if="projStore.can('smtp:write')">
+              <button class="btn btn-secondary" :disabled="testing" @click="testServer">
+                {{ testing ? 'Testing...' : 'Test Connection' }}
+              </button>
+              <button class="btn btn-secondary" :disabled="toggling" @click="toggleStatus">
+                {{ server.status === 'disabled' ? 'Enable' : 'Disable' }}
+              </button>
+            </template>
             <button
               v-if="projStore.can('smtp:delete') && !server.node_id"
               class="btn btn-danger"

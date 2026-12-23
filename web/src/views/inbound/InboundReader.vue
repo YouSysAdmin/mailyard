@@ -15,6 +15,7 @@ import { inboundApi, type InboundEmail } from '../../api/inbound'
 import { apiErrorMessage, browserURL } from '../../api/client'
 import { useNotificationStore } from '../../stores/notification'
 import { useProjectStore } from '../../stores/project'
+import { composeEmail } from '../../composables/composeEmail'
 import { formatDate } from '../../composables/formatDate'
 import { useLatest } from '../../composables/useLatest'
 import { humanSize } from '../../composables/humanSize'
@@ -124,17 +125,16 @@ function reply() {
     ? (src.subject as string)
     : `Re: ${src.subject || '(no subject)'}`
 
-  const query: Record<string, string> = { to: replyTo(src), subject }
   // The envelope may name several recipients. The first is the one this
   // project was addressed at, and guessing further would be inventing an
   // identity to send as.
-  if (src.recipients?.length) query.from = src.recipients[0]
-  if (src.message_id) query.in_reply_to = src.message_id
-
-  const quoted = quoteForReply(src)
-  if (quoted) query.quote = quoted
-
-  router.push({ name: 'email-send', query })
+  composeEmail(router, {
+    to: replyTo(src),
+    subject,
+    from: src.recipients?.[0],
+    inReplyTo: src.message_id,
+    quote: quoteForReply(src),
+  })
 }
 
 // Reloads when the selection changes, which in this layout is a click in
@@ -153,7 +153,7 @@ watch(() => props.id, load, { immediate: true })
     :message-id="email.id"
   >
     <template #actions>
-      <button v-if="projStore.can('inbound:write')" class="btn btn-primary btn-sm" @click="reply">
+      <button v-if="projStore.can('emails:write')" class="btn btn-primary btn-sm" @click="reply">
         Reply
       </button>
       <button

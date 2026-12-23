@@ -17,7 +17,8 @@ const emit = defineEmits<{
   (e: 'opened'): void
 }>()
 
-const { unread, items, watching, start, loadPanel, markAllRead, markRead } = useNotificationFeed()
+const { unread, items, watching, mayMark, start, loadPanel, markAllRead, markRead } =
+  useNotificationFeed()
 
 const root = ref<HTMLElement | null>(null)
 const open = ref(false)
@@ -91,7 +92,9 @@ defineExpose({ close: () => (open.value = false), closeIfOutside })
     <div v-if="open" class="panel">
       <header class="panel-head">
         <span>Notifications</span>
-        <button v-if="unread > 0" class="clear-all" @click="markAllRead">Mark all read</button>
+        <button v-if="unread > 0 && mayMark" class="clear-all" @click="markAllRead">
+          Mark all read
+        </button>
       </header>
 
       <p v-if="items.length === 0" class="panel-empty">Nothing to report.</p>

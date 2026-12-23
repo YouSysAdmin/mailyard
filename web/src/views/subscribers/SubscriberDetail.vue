@@ -205,8 +205,13 @@ void load()
             <textarea v-model="form.custom" class="form-textarea code-font" rows="8"></textarea>
           </FormField>
 
-          <div v-if="projects.can('subscribers:write')" class="actions">
-            <button class="btn btn-primary" :disabled="saving" @click="save">
+          <div class="actions">
+            <button
+              v-if="projects.can('subscribers:write')"
+              class="btn btn-primary"
+              :disabled="saving"
+              @click="save"
+            >
               {{ saving ? 'Saving...' : 'Save' }}
             </button>
             <button

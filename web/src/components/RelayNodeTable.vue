@@ -18,8 +18,8 @@ const props = defineProps<{
   /** The node whose request is in flight, so its buttons go quiet. */
   busy: string
   /**
-   * Whether to offer the actions at all. The platform page always does,
-   * a project page offers them to a member holding smtp:write.
+   * Whether to offer approving and suspending. The platform page always
+   * does, a project page offers them to a member holding smtp:write.
    */
   canEdit: boolean
   /** Removing is a separate grant from approving and suspending. */
@@ -64,7 +64,7 @@ function mayApprove(node: RelayNode): boolean {
           <th>Version</th>
           <th>Last seen</th>
           <th>State</th>
-          <th v-if="canEdit" class="text-right">Actions</th>
+          <th v-if="canEdit || canDelete" class="text-right">Actions</th>
         </tr>
       </thead>
       <tbody>
@@ -127,9 +127,9 @@ function mayApprove(node: RelayNode): boolean {
             </span>
           </td>
 
-          <td v-if="canEdit" class="text-right">
+          <td v-if="canEdit || canDelete" class="text-right">
             <button
-              v-if="mayApprove(node)"
+              v-if="canEdit && mayApprove(node)"
               class="btn btn-sm btn-primary"
               :disabled="busy === node.id"
               @click="emit('approve', node)"
@@ -137,7 +137,7 @@ function mayApprove(node: RelayNode): boolean {
               Approve
             </button>
             <button
-              v-else-if="node.status === 'enabled'"
+              v-else-if="canEdit && node.status === 'enabled'"
               class="btn btn-sm"
               :disabled="busy === node.id"
               @click="emit('suspend', node)"

@@ -18,6 +18,7 @@ import { useConfirm } from '../../composables/useConfirm'
 import { useFieldErrors } from '../../composables/fieldErrors'
 import { useNotificationStore } from '../../stores/notification'
 import { useProjectStore } from '../../stores/project'
+import { composeEmail } from '../../composables/composeEmail'
 import { formatDate } from '../../composables/formatDate'
 import { useLatest } from '../../composables/useLatest'
 import Pagination from '../../components/Pagination.vue'
@@ -187,13 +188,16 @@ function summarise(fields?: Record<string, unknown>): string {
 // The send page already knows about templates, attachments, server
 // groups and scheduling, so composing is a route rather than a dialog.
 function composeTo(email: string) {
-  router.push({ name: 'email-send', query: { to: email } })
+  composeEmail(router, { to: email })
 }
 
-// Either control, or the header and the cells disagree and every row
+// Any of the controls, or the header and the cells disagree and every row
 // shifts one column against its heading.
 const anyRowActions = computed(
-  () => projects.can('subscribers:write') || projects.can('subscribers:delete'),
+  () =>
+    projects.can('subscribers:write') ||
+    projects.can('subscribers:delete') ||
+    projects.can('emails:write'),
 )
 
 void load().then(openFromQuery)
@@ -258,7 +262,7 @@ void load().then(openFromQuery)
                          unsubscribed or bounced one offers a message
                          that is refused at accept time. -->
                     <button
-                      v-if="s.status === 'subscribed' && projects.can('subscribers:write')"
+                      v-if="s.status === 'subscribed' && projects.can('emails:write')"
                       class="btn btn-secondary btn-sm"
                       @click="composeTo(s.email)"
                     >

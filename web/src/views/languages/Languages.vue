@@ -4,7 +4,7 @@
 // A short list somebody types by hand, so it is fetched whole and paged
 // in the browser. One of them is the DEFAULT, which is what a send falls
 // back to when it asks for a language the template has no content for.
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { languagesApi } from '../../api/languages'
 import { apiErrorMessage } from '../../api/client'
 import type { Language } from '../../api/types'
@@ -23,6 +23,12 @@ import FormField from '../../components/FormField.vue'
 
 const notify = useNotificationStore()
 const projects = useProjectStore()
+
+// Editing and deleting are separate grants, and either one has a button
+// in the last column.
+const rowActions = computed(
+  () => projects.can('templates:write') || projects.can('templates:delete'),
+)
 const { confirm } = useConfirm()
 const { capture, clear } = useFieldErrors()
 
@@ -153,7 +159,7 @@ void load()
                 <th>Name</th>
                 <th>Fallback</th>
                 <th>Added</th>
-                <th v-if="projects.can('templates:write')" class="text-right"></th>
+                <th v-if="rowActions" class="text-right"></th>
               </tr>
             </thead>
             <tbody>
@@ -167,11 +173,17 @@ void load()
                   <span v-else class="text-muted">-</span>
                 </td>
                 <td>{{ formatDate(lang.created_at) }}</td>
-                <td v-if="projects.can('templates:write')" class="text-right">
+                <td v-if="rowActions" class="text-right">
                   <div class="table-actions">
-                    <button class="btn btn-secondary btn-sm" @click="open(lang)">Edit</button>
                     <button
-                      v-if="!lang.is_default"
+                      v-if="projects.can('templates:write')"
+                      class="btn btn-secondary btn-sm"
+                      @click="open(lang)"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      v-if="projects.can('templates:write') && !lang.is_default"
                       class="btn btn-secondary btn-sm"
                       :disabled="promoting"
                       @click="promote(lang)"

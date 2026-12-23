@@ -37,6 +37,9 @@ export function useNotificationFeed() {
    */
   const watching = computed(() => !!projects.currentProjectId && projects.can('notifications:read'))
 
+  /** Whether this member may mark anything read. */
+  const mayMark = computed(() => projects.can('notifications:write'))
+
   /** Refresh the badge alone - cheaper than the list. */
   async function refreshBadge() {
     if (!watching.value) return
@@ -81,7 +84,7 @@ export function useNotificationFeed() {
 
   /** Mark one read, tolerating a failed write. */
   async function markRead(n: Notification) {
-    if (n.read_at) return
+    if (n.read_at || !mayMark.value) return
 
     try {
       await notificationsApi.markRead(n.id)
@@ -133,5 +136,5 @@ export function useNotificationFeed() {
 
   onBeforeUnmount(() => disconnect?.())
 
-  return { unread, items, watching, start, loadPanel, markAllRead, markRead }
+  return { unread, items, watching, mayMark, start, loadPanel, markAllRead, markRead }
 }
