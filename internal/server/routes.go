@@ -1400,12 +1400,13 @@ func auditWrites(rt *env.Runtime) fiber.Handler {
 		}
 
 		rc := domain.GetRequestContext(c)
+		path := strings.TrimPrefix(normalizePath(c.Path()), env.ConsolePath)
 		ev := &amodel.Event{
 			// Folded the way the router folds, so every spelling that
 			// reaches one handler gets one type, and with it one alert.
 			// The console prefix is dropped so a route keeps its type
 			// whichever surface it is mounted on.
-			Type:   coreaudit.RouteType(c.Method(), strings.TrimPrefix(normalizePath(c.Path()), env.ConsolePath)),
+			Type:   coreaudit.RouteType(c.Method(), path),
 			Method: c.Method(),
 			Path:   auditPath(c),
 			Status: status,
@@ -1416,7 +1417,11 @@ func auditWrites(rt *env.Runtime) fiber.Handler {
 				ev.ActorEmail = rc.User.Email
 			}
 
-			if rc.Project != nil {
+			// Platform administration belongs to no project, whatever
+			// one the console's header names. Filed under it, creating
+			// an account or changing a setting was shown to that
+			// project's members and missing from the platform trail.
+			if rc.Project != nil && !strings.HasPrefix(path, "/api/v1/admin/") {
 				ev.ProjectID = rc.Project.ID
 			}
 

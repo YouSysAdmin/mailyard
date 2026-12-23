@@ -65,3 +65,53 @@ func TestEverySpellingOfARouteGetsOneAuditType(t *testing.T) {
 		}
 	}
 }
+
+// Platform administration is filed on the platform trail whatever
+// project the console's header names, and a project's own writes stay
+// with the project.
+func TestAdministrationIsNotFiledUnderTheHeadersProject(t *testing.T) {
+	rec := coreaudit.New(discardSink{}, slog.New(slog.DiscardHandler))
+	defer rec.Close(time.Second)
+
+	events := make(chan *amodel.Event, 16)
+	rec.Watch(func(e *amodel.Event) { events <- e })
+
+	app := fiber.New()
+	v1 := app.Group("/api/v1", func(c fiber.Ctx) error {
+		c.Locals(domain.ContextKey, &domain.RequestContext{Project: &projmodel.Project{ID: "p"}})
+
+		return c.Next()
+	}, auditWrites(&env.Runtime{Audit: rec}))
+	ok := func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) }
+	v1.Post("/admin/users", ok)
+	v1.Post("/administrators", ok)
+	v1.Post("/api-keys", ok)
+
+	for path, project := range map[string]string{
+		"/api/v1/admin/users":    "",
+		"/API/v1/Admin/users/":   "",
+		"/api/v1/administrators": "p",
+		"/api/v1/api-keys":       "p",
+	} {
+		res, err := app.Test(httptest.NewRequest(fiber.MethodPost, path, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_ = res.Body.Close()
+
+		select {
+		case e := <-events:
+			want := amodel.CategoryProject
+			if project == "" {
+				want = amodel.CategorySecurity
+			}
+
+			if e.ProjectID != project || e.Category != want {
+				t.Errorf("%s: filed as %q under project %q, want %q under %q", path, e.Category, e.ProjectID, want, project)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: no audit event", path)
+		}
+	}
+}

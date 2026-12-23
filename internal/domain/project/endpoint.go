@@ -226,6 +226,10 @@ func (h *Handler) Create(c fiber.Ctx) error {
 		return response.Internal(c, err)
 	}
 
+	// The audit trail records the creation under the project created,
+	// not the one the header names.
+	rc.Project = w
+
 	return response.Created(c, ProjectCreatedResponse{Project: w, OwnerEmail: owner.Email})
 }
 
