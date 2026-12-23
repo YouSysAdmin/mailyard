@@ -282,6 +282,12 @@ func testDeliverer(t *testing.T, s *Spool, send *fakeSender) (*Deliverer, *[]Out
 	return d, outcomes
 }
 
+// pass runs one dispatch and waits for what it started.
+func (d *Deliverer) pass(ctx context.Context) {
+	d.dispatch(ctx)
+	d.running.Wait()
+}
+
 func TestADeliveredMessageLeavesTheQueue(t *testing.T) {
 	s := testSpool(t)
 	m := queued(ids.New())
@@ -526,7 +532,7 @@ func TestOnePassCannotOverlapAnother(t *testing.T) {
 	}}
 	d, _ := testDeliverer(t, s, send)
 
-	if !d.claim(m.ID) {
+	if !d.claim(m.ID, m.Domain) {
 		t.Fatal("could not claim a free message")
 	}
 

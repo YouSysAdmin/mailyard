@@ -22,6 +22,16 @@ import "time"
 // size a forwarded message's body before reading it.
 const ControlHeader = "X-Mailyard-Relay-Node"
 
+// ForwardWindow is how long a forwarded message of size bytes may take
+// to reach the platform: two minutes, plus a second for every 64 KiB, up
+// to half an hour. Both ends ask, so neither gives up on a transfer the
+// other still expects.
+func ForwardWindow(size int64) time.Duration {
+	const slowest = 64 << 10
+
+	return min(2*time.Minute+time.Duration(max(size, 0)/slowest)*time.Second, 30*time.Minute)
+}
+
 // Node is one enrolled relay node.
 type Node struct {
 	ID string `json:"id"`

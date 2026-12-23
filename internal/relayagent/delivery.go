@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"sync"
 	"time"
@@ -36,7 +37,8 @@ type Deliverer struct {
 	// means defaultAttemptTimeout.
 	AttemptTimeout time.Duration
 
-	// Concurrency caps simultaneous outbound sessions.
+	// Concurrency caps simultaneous outbound sessions. One recipient
+	// domain gets at most half of them - see domainShare.
 	Concurrency int
 
 	// PollInterval is the floor. Most work arrives via Wake.
@@ -52,12 +54,21 @@ type Deliverer struct {
 	wake chan struct{}
 	once sync.Once
 
-	// inFlight stops two passes working the same message. The loop can
-	// start a new pass while a slow delivery is still running, and
+	// inFlight is the domain of every message being attempted, by
+	// message id. A pass starts while earlier deliveries still run, and
 	// without this the same message would be attempted twice at once
 	// and delivered twice.
 	mu       sync.Mutex
-	inFlight map[string]bool
+	inFlight map[string]string
+
+	// rested is when a message just attempted may be tried again, by
+	// message id - see attemptRest.
+	rested map[string]time.Time
+
+	// scan admits one pass at a time, and running counts the attempts
+	// they started.
+	scan    sync.Mutex
+	running sync.WaitGroup
 }
 
 // Outcome is one terminal result for one recipient.
@@ -80,7 +91,8 @@ type Outcome struct {
 func (d *Deliverer) init() {
 	d.once.Do(func() {
 		d.wake = make(chan struct{}, 1)
-		d.inFlight = map[string]bool{}
+		d.inFlight = map[string]string{}
+		d.rested = map[string]time.Time{}
 	})
 }
 
@@ -105,65 +117,142 @@ func (d *Deliverer) Start(ctx context.Context) {
 	tick := time.Tick(interval)
 
 	for {
-		d.pass(ctx)
+		began := time.Now()
+		d.dispatch(ctx)
+		ended := time.Now()
+
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick:
 		case <-d.wake:
 		}
+
+		// A pass reads the whole queue and every finished delivery asks
+		// for one, so a long backlog is read at most a third of the time.
+		if wait := 2*ended.Sub(began) - time.Since(ended); wait > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+		}
 	}
 }
 
-func (d *Deliverer) pass(ctx context.Context) {
+// dispatch starts an attempt for every due message there is a free slot
+// for, and does not wait for any of them. Waiting made every pass as
+// long as its slowest destination, so one exchanger holding its
+// connection open stopped all other mail for the whole attempt timeout.
+func (d *Deliverer) dispatch(ctx context.Context) {
 	// init here as well as in Start. The in-flight map is what stops
 	// one message being delivered twice, and a guard that depends on
 	// some other method having run first is not a guard.
 	d.init()
+
+	d.scan.Lock()
+	defer d.scan.Unlock()
 
 	concurrency := d.Concurrency
 	if concurrency < 1 {
 		concurrency = 4
 	}
 
-	due, err := d.Spool.Due(time.Now(), concurrency*4)
+	// Read BEFORE the queue. A delivery that ends in between is still
+	// skipped, where the other order would find it in the list read,
+	// no longer in flight, and send it again.
+	flying, resting := d.occupied()
+	free := concurrency - len(flying)
+	if free <= 0 {
+		return
+	}
+
+	due, err := d.Spool.Due(time.Now(), 0)
 	if err != nil {
 		d.Log.Error("relay node: could not read the queue", "err", err)
 
 		return
 	}
 
-	sem := make(chan struct{}, concurrency)
-	var wg sync.WaitGroup
+	perDomain := map[string]int{}
+	for _, domain := range flying {
+		perDomain[domain]++
+	}
+
 	for _, m := range due {
-		if !d.claim(m.ID) {
+		if free == 0 {
+			return
+		}
+
+		if _, busy := flying[m.ID]; busy || resting[m.ID] || perDomain[m.Domain] >= domainShare(concurrency) {
 			continue
 		}
 
-		wg.Add(1)
-		sem <- struct{}{}
+		if !d.claim(m.ID, m.Domain) {
+			continue
+		}
+
+		free--
+		perDomain[m.Domain]++
+		d.running.Add(1)
 		safego.Go(d.Log, "relay node: deliver", func() {
 			defer func() {
-				<-sem
+				d.rest(m.ID)
 				d.release(m.ID)
-				wg.Done()
+				d.running.Done()
+				d.Wake()
 			}()
 			d.attempt(ctx, m)
 		})
 	}
-
-	wg.Wait()
 }
 
-func (d *Deliverer) claim(id string) bool {
+// domainShare is how many sessions one recipient domain may hold: half,
+// so a domain whose exchanger stalls leaves room for the others however
+// much mail is queued for it.
+func domainShare(concurrency int) int {
+	return max(concurrency/2, 1)
+}
+
+// attemptRest keeps a message out of the passes that follow its own
+// attempt. An attempt normally removes the message or puts it off for a
+// minute or more. When neither could be written down - a full disk - it
+// is still due, and without a rest it would be sent again at once, over
+// and over.
+const attemptRest = 30 * time.Second
+
+func (d *Deliverer) rest(id string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.rested[id] = time.Now().Add(attemptRest)
+}
+
+// occupied returns the messages in flight with their domains, and the
+// ones resting after an attempt.
+func (d *Deliverer) occupied() (flying map[string]string, resting map[string]bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	now := time.Now()
+	maps.DeleteFunc(d.rested, func(_ string, until time.Time) bool { return !now.Before(until) })
+
+	resting = make(map[string]bool, len(d.rested))
+	for id := range d.rested {
+		resting[id] = true
+	}
+
+	return maps.Clone(d.inFlight), resting
+}
+
+func (d *Deliverer) claim(id, domain string) bool {
 	d.init()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.inFlight[id] {
+	if _, busy := d.inFlight[id]; busy {
 		return false
 	}
 
-	d.inFlight[id] = true
+	d.inFlight[id] = domain
 
 	return true
 }

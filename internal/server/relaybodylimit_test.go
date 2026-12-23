@@ -7,8 +7,10 @@ import (
 	"net"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/valyala/fasthttp"
 
 	"github.com/yousysadmin/mailyard/internal/core/env"
 	"github.com/yousysadmin/mailyard/internal/core/store"
@@ -122,5 +124,33 @@ func TestAVerifiedRelayNodeForwardsAMessageAboveTheAPICeiling(t *testing.T) {
 	header := nodemodel.ControlHeader + ": " + nodeID + ":" + token
 	if got := post(t, ln.Addr(), relayInboundPath, nineMiB, header); got != fiber.StatusRequestEntityTooLarge {
 		t.Errorf("an unapproved node with %d bytes answered %d, want 413", nineMiB, got)
+	}
+}
+
+// The node waits for a large message to cross a slow link, so the
+// platform has to go on reading it. Only for a node that verifies.
+func TestAVerifiedForwardMayTakeAsLongAsItsSizeNeeds(t *testing.T) {
+	const size = 33 << 20
+
+	for _, verifies := range []bool{true, false} {
+		hook := perRequestLimits(func(*fasthttp.RequestHeader) bool { return verifies }, true)
+
+		var h fasthttp.RequestHeader
+		h.SetMethod(fiber.MethodPost)
+		h.SetRequestURI(relayInboundPath)
+		h.SetContentLength(size)
+
+		want := uncredentialedReadTimeout
+		if verifies {
+			want = nodemodel.ForwardWindow(size)
+		}
+
+		if got := hook(&h).ReadTimeout; got != want {
+			t.Errorf("verified %v: read timeout %s, want %s", verifies, got, want)
+		}
+	}
+
+	if got := nodemodel.ForwardWindow(size); got < 10*time.Minute {
+		t.Errorf("%d bytes get %s", size, got)
 	}
 }

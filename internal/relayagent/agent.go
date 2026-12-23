@@ -22,6 +22,7 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/relayca"
 	"github.com/yousysadmin/mailyard/internal/core/safedial"
 	"github.com/yousysadmin/mailyard/internal/core/safego"
+	"github.com/yousysadmin/mailyard/internal/core/safetext"
 )
 
 // agentJSON is how the agent renders JSON - the spool entries it
@@ -390,38 +391,82 @@ func (a *Agent) flushOutcomes(ctx context.Context) {
 		return
 	}
 
-	if len(keys) == 0 {
-		return
-	}
-
-	outcomes := make([]ReportOutcome, 0, len(blobs))
-	for _, b := range blobs {
+	pending := make([]pendingOutcome, 0, len(blobs))
+	var unreadable []string
+	for i, b := range blobs {
 		var o ReportOutcome
 		if uerr := json.Unmarshal(b, &o); uerr != nil {
+			unreadable = append(unreadable, keys[i])
 			continue
 		}
 
-		outcomes = append(outcomes, o)
+		// Cut to what the platform keeps. A destination may answer every
+		// recipient with a page of text, and two dozen of those are more
+		// than the platform takes in one body.
+		o.Reason = safetext.RemoteText(o.Reason)
+		pending = append(pending, pendingOutcome{key: keys[i], ReportOutcome: o})
+	}
+
+	if len(unreadable) > 0 {
+		a.log.Error("relay node: dropping unreadable outcomes", "count", len(unreadable))
+		if err := a.spool.RemoveOutcomes(unreadable); err != nil {
+			a.log.Error("relay node: could not clear unreadable outcomes", "err", err)
+		}
+	}
+
+	if len(pending) == 0 {
+		return
+	}
+
+	a.reportOutcomes(ctx, pending)
+}
+
+// pendingOutcome is one stored outcome and the key it is stored under.
+type pendingOutcome struct {
+	key string
+	ReportOutcome
+}
+
+// reportOutcomes sends one batch and clears what the platform took.
+//
+// A refusal of the BATCH - too large, or one entry it cannot read - is
+// not a refusal of every outcome in it, so the batch is halved until
+// what is refused is a single outcome, and only that one is dropped.
+// Reports false when the platform is not answering and the rest should
+// wait for the next tick.
+func (a *Agent) reportOutcomes(ctx context.Context, pending []pendingOutcome) bool {
+	keys := make([]string, 0, len(pending))
+	outcomes := make([]ReportOutcome, 0, len(pending))
+	for _, p := range pending {
+		keys = append(keys, p.key)
+		outcomes = append(outcomes, p.ReportOutcome)
 	}
 
 	if err := a.ctrl.Report(ctx, a.nodeID, a.token, outcomes); err != nil {
-		if ce, ok := errors.AsType[*ControlError](err); ok && ce.Fatal() {
-			// The control plane will never take these. Dropping them
-			// stops the node retrying the same batch forever, and the
-			// log line is the only trace there will be.
-			a.log.Error("relay node: outcomes refused permanently, dropping them",
+		ce, ok := errors.AsType[*ControlError](err)
+		if !ok || !ce.Fatal() {
+			a.log.Warn("relay node: could not report outcomes, will retry",
 				"count", len(outcomes), "err", err)
-			if derr := a.spool.RemoveOutcomes(keys); derr != nil {
-				a.log.Error("relay node: could not clear refused outcomes", "err", derr)
-			}
 
-			return
+			return false
 		}
 
-		a.log.Warn("relay node: could not report outcomes, will retry",
-			"count", len(outcomes), "err", err)
+		if ce.aboutTheBody() && len(pending) > 1 {
+			half := len(pending) / 2
 
-		return
+			return a.reportOutcomes(ctx, pending[:half]) && a.reportOutcomes(ctx, pending[half:])
+		}
+
+		// The control plane will never take these. Dropping them stops
+		// the node retrying the same batch forever, and the log line is
+		// the only trace there will be.
+		a.log.Error("relay node: outcomes refused permanently, dropping them",
+			"count", len(outcomes), "email_id", outcomes[0].EmailID, "err", err)
+		if derr := a.spool.RemoveOutcomes(keys); derr != nil {
+			a.log.Error("relay node: could not clear refused outcomes", "err", derr)
+		}
+
+		return true
 	}
 
 	// Deleted only after the control plane has taken them. The other
@@ -429,10 +474,12 @@ func (a *Agent) flushOutcomes(ctx context.Context) {
 	if err := a.spool.RemoveOutcomes(keys); err != nil {
 		a.log.Error("relay node: could not clear reported outcomes", "err", err)
 
-		return
+		return true
 	}
 
 	a.log.Info("relay node: reported outcomes", "count", len(outcomes))
+
+	return true
 }
 
 // Listener builds the SMTP server workers connect to.

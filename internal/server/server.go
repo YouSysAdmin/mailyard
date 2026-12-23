@@ -320,6 +320,12 @@ func perRequestLimits(verified func(*fasthttp.RequestHeader) bool,
 			cfg.ReadTimeout = uncredentialedReadTimeout
 		}
 
+		// A node may sit behind a slow link, and a message it cannot
+		// finish sending within the server's own timeout never arrives.
+		if limit == 0 && isRelayInbound(h) {
+			cfg.ReadTimeout = nodemodel.ForwardWindow(int64(h.ContentLength()))
+		}
+
 		if isStreamingPath(uri) {
 			cfg.WriteTimeout = streamWriteTimeout
 		}

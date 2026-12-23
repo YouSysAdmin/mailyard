@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json/v2"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -177,17 +178,98 @@ func (c *Control) client() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second}
 }
 
+// forwardStall is how long a forward may go without a byte leaving, and
+// forwardAnswer how long the platform has to answer once it has the
+// whole message. The second is longer because the last of the body is
+// still in the socket's buffers when it starts.
+const (
+	forwardStall  = time.Minute
+	forwardAnswer = 2 * time.Minute
+)
+
+// movingBody pushes the stall timer back each time some of the body is
+// taken to be sent. The reader is a field rather than embedded, since
+// its WriteTo would let a copy go around Read.
+type movingBody struct {
+	left  *bytes.Reader
+	stall *time.Timer
+}
+
+// Read implements io.Reader.
+func (b *movingBody) Read(p []byte) (int, error) {
+	n, err := b.left.Read(p)
+	if n > 0 {
+		wait := forwardStall
+		if b.left.Len() == 0 {
+			wait = forwardAnswer
+		}
+
+		b.stall.Reset(wait)
+	}
+
+	return n, err
+}
+
+// postForward is post for a whole message. A fixed deadline is a
+// minimum link speed: at half a minute a large message on a slow link
+// failed the same way every time until the node gave it up. So it is cut
+// when it stops moving, and at the platform's own deadline for a body of
+// that size.
+func (c *Control) postForward(ctx context.Context, path string, hdr http.Header, in, out any) error {
+	body, err := json.Marshal(in, agentJSON)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, nodemodel.ForwardWindow(int64(len(body)))+forwardAnswer)
+	defer cancel()
+
+	ctx, cut := context.WithCancelCause(ctx)
+	defer cut(nil)
+
+	stall := time.AfterFunc(forwardStall, func() { cut(errForwardStalled) })
+	defer stall.Stop()
+
+	client := *c.client()
+	client.Timeout = 0
+
+	err = c.send(ctx, &client, path, hdr, int64(len(body)), func() io.ReadCloser {
+		return io.NopCloser(&movingBody{left: bytes.NewReader(body), stall: stall})
+	}, out)
+	if err != nil && errors.Is(context.Cause(ctx), errForwardStalled) {
+		return fmt.Errorf("%s: %w", path, errForwardStalled)
+	}
+
+	return err
+}
+
+// errForwardStalled says a forward was cut for not moving, which the
+// transport reports as a plain cancellation.
+var errForwardStalled = errors.New("the link to the platform stopped moving")
+
 func (c *Control) postWith(ctx context.Context, client *http.Client, path string, hdr http.Header, in, out any) error {
 	body, err := json.Marshal(in, agentJSON)
 	if err != nil {
 		return err
 	}
 
+	return c.send(ctx, client, path, hdr, int64(len(body)), func() io.ReadCloser {
+		return io.NopCloser(bytes.NewReader(body))
+	}, out)
+}
+
+// send posts one JSON body of size bytes. body opens it from the start,
+// and is asked again when the transport has to repeat the request.
+func (c *Control) send(ctx context.Context, client *http.Client, path string, hdr http.Header,
+	size int64, body func() io.ReadCloser, out any) error {
 	url := strings.TrimSuffix(c.BaseURL, "/") + path
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body())
 	if err != nil {
 		return err
 	}
+
+	req.ContentLength = size
+	req.GetBody = func() (io.ReadCloser, error) { return body(), nil }
 
 	for name, values := range hdr {
 		req.Header[name] = values
@@ -252,6 +334,12 @@ func (e *ControlError) Fatal() bool {
 		// it needs naming here rather than being covered by the 400
 		// the inbound handler returns for the same condition.
 		e.Status == http.StatusRequestEntityTooLarge
+}
+
+// aboutTheBody reports a refusal of what was sent rather than of the
+// node sending it.
+func (e *ControlError) aboutTheBody() bool {
+	return e.Status == http.StatusBadRequest || e.Status == http.StatusRequestEntityTooLarge
 }
 
 // Register enrols this node and returns its signed certificate. The
@@ -338,7 +426,7 @@ func (c *Control) Inbound(ctx context.Context, nodeID, token string, m InboundMe
 	hdr.Set(nodemodel.ControlHeader, nodeID+":"+token)
 
 	var out InboundResult
-	err := c.postWith(ctx, c.client(), "/api/relay-nodes/inbound", hdr, inboundReq{
+	err := c.postForward(ctx, "/api/relay-nodes/inbound", hdr, inboundReq{
 		NodeID: nodeID, Token: token,
 		EnvelopeFrom: m.EnvelopeFrom, EnvelopeTo: m.EnvelopeTo,
 		ClientIP: m.ClientIP, HELO: m.HELO,

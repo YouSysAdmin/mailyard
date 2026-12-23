@@ -317,6 +317,12 @@ That queue is reported on every heartbeat and shown on the Relay Nodes page, and
 it is the only symptom there is. A count that only grows means the node is fine
 and the link back is not - where the mail itself just goes quiet.
 
+A large message on a slow link is given the time it needs: two minutes plus a
+second for every 64 KiB, up to half an hour, as long as bytes keep moving. A
+transfer that stops for a minute is cut and retried. A reverse proxy in front of
+the platform has limits of its own, so raise its request body size and body
+timeout to match if large mail never arrives.
+
 ### DNS
 
 The Relay Nodes page prints the exact MX record set once a node is approved and
@@ -385,7 +391,7 @@ it just files no bounce and suppresses nothing.
 | `relay_node.spool_dir`                      | `./relay-spool` | The queue. Must survive a restart.                                                                                             |
 | `relay_node.max_lifetime`                   | `72h`           | How long a message may keep failing.                                                                                           |
 | `relay_node.heartbeat_interval`             | `2m`            | Well under the ten minute stale window.                                                                                        |
-| `relay_node.delivery_concurrency`           | `8`             | Simultaneous outbound sessions.                                                                                                |
+| `relay_node.delivery_concurrency`           | `8`             | Simultaneous outbound sessions. One recipient domain gets at most half, so a slow one cannot hold them all. |
 | `relay_node.smtp_port`                      | `25`            | Destination port. Change it only for testing.                                                                                  |
 | `relay_node.inbound.enabled`                | `false`         | Run an MX on this node and forward what it receives.                                                                           |
 | `relay_node.inbound.addr`                   | `:25`           | Where the internet delivers. An MX record carries no port.                                                                     |
