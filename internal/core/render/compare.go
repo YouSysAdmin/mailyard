@@ -177,6 +177,81 @@ var comparisons = map[string]any{
 	"slice": sliceFunc,
 }
 
+// indexFunc is the builtin index, which text/template does not export.
+// Reimplemented so the budget can charge a key before it is hashed.
+func indexFunc(item any, keys ...any) (any, error) {
+	v := indirect(item)
+	if !v.IsValid() {
+		return nil, errors.New("index of untyped nil")
+	}
+
+	for _, k := range keys {
+		for v.Kind() == reflect.Interface || v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				return nil, errors.New("index of nil pointer")
+			}
+
+			v = v.Elem()
+		}
+
+		key := indirect(k)
+		switch v.Kind() {
+		case reflect.Array, reflect.Slice, reflect.String:
+			at, err := position(key, v.Len())
+			if err != nil {
+				return nil, err
+			}
+
+			v = v.Index(at)
+		case reflect.Map:
+			want := v.Type().Key()
+			switch {
+			case !key.IsValid():
+				return nil, errors.New("value is nil, should be of type " + want.String())
+			case key.Type().AssignableTo(want):
+			case classify(key) == intKind && isNumber(classify(reflect.Zero(want))) && key.CanConvert(want):
+				key = key.Convert(want)
+			default:
+				return nil, fmt.Errorf("value has type %s, should be %s", key.Type(), want)
+			}
+
+			elem := v.MapIndex(key)
+			if !elem.IsValid() {
+				elem = reflect.Zero(v.Type().Elem())
+			}
+
+			v = elem
+		default:
+			return nil, fmt.Errorf("can't index item of type %s", v.Type())
+		}
+	}
+
+	return v.Interface(), nil
+}
+
+// position reads one index of a sequence of the given length.
+func position(key reflect.Value, length int) (int, error) {
+	var n int64
+	switch classify(key) {
+	case intKind:
+		n = key.Int()
+	case uintKind:
+		n = int64(key.Uint())
+	default:
+		if !key.IsValid() {
+			return 0, errors.New("cannot index slice/array with nil")
+		}
+
+		return 0, fmt.Errorf("cannot index slice/array with type %s", key.Type())
+	}
+
+	if n < 0 || n >= int64(length) {
+		return 0, fmt.Errorf("index out of range: %d", n)
+	}
+
+	return int(n), nil
+}
+
 // sliceFunc is the builtin slice, reading its indexes through an
 // interface. A value looked up in map[string]any is an interface, and
 // the builtin refuses one as an index.

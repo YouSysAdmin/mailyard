@@ -22,6 +22,7 @@ import (
 	"fmt"
 	htmltmpl "html/template"
 	"io"
+	"regexp"
 	"strings"
 	texttmpl "text/template"
 	"text/template/parse"
@@ -364,30 +365,36 @@ func withStyleBlock(html, css string) string {
 // styleInsertionPoint answers the offset the block goes at, or false
 // when the markup offers nowhere sensible.
 //
-// Matched case-insensitively against a lowered copy, and the offsets are
-// used against the ORIGINAL - lowering does not change any length, so
-// the two stay aligned.
+// Matched case-insensitively against the markup itself, never a lowered
+// copy: lowering changes the length of some letters (U+0130 shrinks,
+// U+023A grows), so an offset into the copy lands inside a tag of the
+// original or past its end.
 func styleInsertionPoint(html string) (int, bool) {
-	lower := strings.ToLower(html)
-
-	if at := strings.Index(lower, "</head>"); at != -1 {
-		return at, true
+	if at := headEnd.FindStringIndex(html); at != nil {
+		return at[0], true
 	}
 
 	// Just inside <body>, past whatever attributes it carries. An
 	// unterminated tag means the markup is broken enough that guessing
 	// an offset inside it would be worse than prepending.
-	if at := strings.Index(lower, "<body"); at != -1 {
-		if end := strings.Index(html[at:], ">"); end != -1 {
-			return at + end + 1, true
+	if at := bodyStart.FindStringIndex(html); at != nil {
+		if end := strings.Index(html[at[0]:], ">"); end != -1 {
+			return at[0] + end + 1, true
 		}
 
 		return 0, false
 	}
 
-	if at := strings.Index(lower, "</body>"); at != -1 {
-		return at, true
+	if at := bodyEnd.FindStringIndex(html); at != nil {
+		return at[0], true
 	}
 
 	return 0, false
 }
+
+// The tags styleInsertionPoint looks for.
+var (
+	headEnd   = regexp.MustCompile(`(?i)</head>`)
+	bodyStart = regexp.MustCompile(`(?i)<body`)
+	bodyEnd   = regexp.MustCompile(`(?i)</body>`)
+)

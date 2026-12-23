@@ -68,6 +68,21 @@ var chargeTree = func() *parse.Tree {
 	return trees["charge"]
 }()
 
+// sortFunc is the call planted at the end of every range pipeline.
+const sortFunc = "_sorted"
+
+// sortTree lends the command that calls sortFunc, copied per site for
+// the reason tickTree is.
+var sortTree = func() *parse.Tree {
+	trees, err := parse.Parse("sort", "{{. | "+sortFunc+"}}", "", "",
+		map[string]any{sortFunc: func(v any) any { return v }})
+	if err != nil {
+		panic(err)
+	}
+
+	return trees["sort"]
+}()
+
 // MaxTextBytes bounds the bytes the string functions of one render
 // may read and produce, summed over every call. A variable can be
 // reassigned inside a range, so `{{$a = print $a $a}}` doubles a
@@ -99,6 +114,40 @@ func (b *budget) tick() (string, error) {
 	b.left--
 
 	return "", nil
+}
+
+// sorted charges a range for the keys of the map it is about to walk.
+// text/template sorts every key before the first pass of the body, so a
+// {{break}} there, or a million outer passes, bought a full sort each
+// for one iteration.
+func (b *budget) sorted(v any) (any, error) {
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer && !rv.IsNil() {
+		rv = rv.Elem()
+	}
+
+	if rv.Kind() != reflect.Map {
+		return v, nil
+	}
+
+	if rv.Len() > b.left {
+		b.left = 0
+
+		return nil, ErrTooManyIterations
+	}
+
+	b.left -= rv.Len()
+
+	return v, nil
+}
+
+// index charges the keys it hashes, then answers as the builtin does.
+func (b *budget) index(item any, keys ...any) (any, error) {
+	if err := b.spend(textLen(keys...)); err != nil {
+		return nil, err
+	}
+
+	return indexFunc(item, keys...)
 }
 
 // spend charges n bytes against the text allowance.
@@ -232,7 +281,9 @@ func (b *budget) funcs() map[string]any {
 	funcs := maps.Clone(comparisons)
 	funcs[budgetFunc] = b.tick
 	funcs[chargeFunc] = b.charge
+	funcs[sortFunc] = b.sorted
 	funcs[digFunc] = dig
+	funcs["index"] = b.index
 	funcs["printf"] = b.printf
 	funcs["print"] = b.stringer(fmt.Sprint)
 	funcs["println"] = b.stringer(fmt.Sprintln)
@@ -526,6 +577,7 @@ func plantNode(n parse.Node) error {
 			n.List = &parse.ListNode{NodeType: parse.NodeList}
 		}
 
+		n.Pipe.Cmds = append(n.Pipe.Cmds, borrowCommand(sortTree))
 		n.List.Nodes = append([]parse.Node{tickTree.Root.Nodes[0].Copy()}, n.List.Nodes...)
 
 		if err := plantList(n.List); err != nil {
@@ -589,8 +641,12 @@ func plantCharge(p *parse.PipeNode) {
 		}
 	}
 
-	cmd := chargeTree.Root.Nodes[0].(*parse.ActionNode).Pipe.Cmds[1].Copy().(*parse.CommandNode)
-	p.Cmds = append(p.Cmds, cmd)
+	p.Cmds = append(p.Cmds, borrowCommand(chargeTree))
+}
+
+// borrowCommand copies the planted call out of chargeTree or sortTree.
+func borrowCommand(t *parse.Tree) *parse.CommandNode {
+	return t.Root.Nodes[0].(*parse.ActionNode).Pipe.Cmds[1].Copy().(*parse.CommandNode)
 }
 
 // wideVerb matches a printf verb whose width or precision runs to
