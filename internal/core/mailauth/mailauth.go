@@ -21,7 +21,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"mime"
 	"net"
+	"net/mail"
+	"slices"
 	"strings"
 
 	"blitiri.com.ar/go/spf"
@@ -162,10 +166,24 @@ func checkSPF(ctx context.Context, clientIP, envelopeFrom, heloName string) (res
 // message claiming to be From your bank. DMARC asks whether the domain
 // in the From header - the one a human reads - is the domain that
 // vouched for the message.
+//
+// More than one author domain, a repeated From and a From net/mail
+// cannot read are never aligned: a reader may be shown any of them. The
+// strictest policy among the domains still applies (RFC 7489 6.6.1).
 func checkDMARC(ctx context.Context, cfg Config, raw []byte, res Result) (result, policy, fromDomain string, aligned bool) {
-	fromDomain = domainOf(headerAddress(raw, "From"))
-	if fromDomain == "" {
+	domains, wellFormed := authorDomains(raw)
+	if len(domains) == 0 {
 		return ResultPermError, "", "", false
+	}
+
+	fromDomain = domains[0]
+	if !wellFormed || len(domains) > 1 {
+		policy, err := strictestPolicy(ctx, cfg, domains)
+		if err != nil {
+			return ResultTempError, "", fromDomain, false
+		}
+
+		return ResultPermError, policy, fromDomain, false
 	}
 
 	rec, policy, err := policyFor(ctx, cfg, fromDomain)
@@ -196,6 +214,26 @@ func checkDMARC(ctx context.Context, cfg Config, raw []byte, res Result) (result
 	}
 
 	return ResultFail, policy, fromDomain, false
+}
+
+// maxAuthorDomains bounds the lookups one malformed From can ask for.
+const maxAuthorDomains = 5
+
+// strictestPolicy is the strictest policy any of domains publishes, or
+// empty when none does.
+func strictestPolicy(ctx context.Context, cfg Config, domains []string) (string, error) {
+	order := []string{"", "none", "quarantine", "reject"}
+	strictest := 0
+	for _, d := range domains[:min(len(domains), maxAuthorDomains)] {
+		_, policy, err := policyFor(ctx, cfg, d)
+		if err != nil {
+			return "", err
+		}
+
+		strictest = max(strictest, slices.Index(order, policy))
+	}
+
+	return order[strictest], nil
 }
 
 // policyFor finds the record that governs fromDomain (RFC 7489 6.6.3):
@@ -280,39 +318,56 @@ func alignedWith(authDomain, fromDomain string, strict bool) bool {
 	return org != "" && org == organizationalDomain(a)
 }
 
-// headerAddress pulls one address-bearing header out of raw. Only the
-// header block is scanned, and only the first occurrence is used: a
-// message with two From headers is malformed, and picking a later one
-// is how header-injection tricks get through.
-func headerAddress(raw []byte, name string) string {
-	prefix := strings.ToLower(name) + ":"
-	headers, _, _ := bytes.Cut(raw, []byte("\r\n\r\n"))
-	var value strings.Builder
-	var found bool
-	for line := range strings.SplitSeq(string(headers), "\r\n") {
-		if found {
-			// Folded continuation lines start with whitespace.
-			if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
-				// No address is this long, so there is no usable one.
-				if value.Len() > maxHeaderValue {
-					return ""
-				}
+// authorDomains lists the distinct domains in the From header, and
+// whether it is one well-formed header.
+//
+// Read with net/mail because that is what mailparse stores and shows. A
+// second reading of the same bytes is a bypass: the last <...> of
+// `ceo@bank.example (<a@evil.example>)` is inside a comment, so a scan
+// for brackets judged evil.example while the reader saw the bank.
+func authorDomains(raw []byte) (domains []string, wellFormed bool) {
+	msg, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		return nil, false
+	}
 
-				value.WriteByte(' ')
-				value.WriteString(strings.TrimSpace(line))
-				continue
-			}
-
-			break
-		}
-
-		if strings.HasPrefix(strings.ToLower(line), prefix) {
-			value.WriteString(strings.TrimSpace(line[len(prefix):]))
-			found = true
+	add := func(d string) {
+		if d != "" && !slices.Contains(domains, d) {
+			domains = append(domains, d)
 		}
 	}
 
-	return value.String()
+	// A display name in a charset nobody decodes here must not cost the
+	// address beside it.
+	parser := mail.AddressParser{WordDecoder: &mime.WordDecoder{
+		CharsetReader: func(_ string, in io.Reader) (io.Reader, error) { return in, nil },
+	}}
+
+	values := msg.Header["From"]
+	wellFormed = len(values) == 1
+	for _, v := range values {
+		// No address is this long, so there is no usable one.
+		if len(v) > maxHeaderValue {
+			wellFormed = false
+
+			continue
+		}
+
+		list, err := parser.ParseList(v)
+		if err != nil {
+			wellFormed = false
+			add(domainOf(v))
+
+			continue
+		}
+
+		for _, a := range list {
+			_, host, _ := strings.CutLast(a.Address, "@")
+			add(strings.ToLower(host))
+		}
+	}
+
+	return domains, wellFormed
 }
 
 // maxHeaderValue bounds an unfolded address header.

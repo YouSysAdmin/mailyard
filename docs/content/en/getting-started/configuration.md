@@ -380,7 +380,8 @@ otherwise.
 {{< /callout >}}
 
 Inbound mail is always authenticated and the verdict always stored.
-`MAILYARD_INBOUND_REJECT_ON_DMARC_FAIL` only decides whether a failure is also a refusal.
+`MAILYARD_INBOUND_REJECT_ON_DMARC_FAIL` only decides whether a failure is also a refusal. A message whose From header
+names several domains, is repeated or cannot be read never passes, and is held to the strictest policy among them.
 See [Domain Verification](/docs/smtp-domains/domain-verification).
 
 ## Attachment Storage

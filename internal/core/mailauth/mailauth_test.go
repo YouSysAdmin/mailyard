@@ -3,6 +3,7 @@
 package mailauth
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -152,15 +153,6 @@ func TestDomainOf(t *testing.T) {
 	}
 }
 
-// A second From header must not be able to change the domain the
-// alignment check uses.
-func TestHeaderAddressTakesTheFirstOccurrence(t *testing.T) {
-	raw := []byte("From: real@first.example\r\nFrom: fake@second.example\r\n\r\nbody\r\n")
-	if got := domainOf(headerAddress(raw, "From")); got != "first.example" {
-		t.Errorf("got %q, want first.example", got)
-	}
-}
-
 // dmarcAt answers a DMARC record for each named _dmarc host and nothing
 // else.
 func dmarcAt(records map[string]string) func(string) ([]string, error) {
@@ -239,22 +231,77 @@ func TestAuthenticationResultsNamesThePolicy(t *testing.T) {
 	}
 }
 
-// A From folded over many lines is unfolded in one pass, and past the
+// A From folded over many lines is read in linear time, and past the
 // ceiling it is no address at all.
 func TestAFoldedFromIsReadInLinearTime(t *testing.T) {
 	raw := []byte("From: a@example.com" + strings.Repeat("\r\n x", 300000) + "\r\nTo: b@example.net\r\n\r\nbody\r\n")
 
 	start := time.Now()
-	got := headerAddress(raw, "From")
+	got, _ := authorDomains(raw)
 	if took := time.Since(start); took > 500*time.Millisecond {
 		t.Errorf("reading the header took %v", took)
 	}
 
-	if got != "" {
+	if len(got) != 0 {
 		t.Errorf("a %d byte From was read as an address", len(raw))
 	}
 
-	if got := headerAddress([]byte("From: A\r\n <a@example.com>\r\n\r\n"), "From"); got != "A <a@example.com>" {
-		t.Errorf("an ordinary folded From reads %q", got)
+	got, ok := authorDomains([]byte("From: A\r\n <a@example.com>\r\n\r\n"))
+	if !ok || !slices.Equal(got, []string{"example.com"}) {
+		t.Errorf("an ordinary folded From reads %v, %v", got, ok)
+	}
+}
+
+// The domain judged is the domain shown. Each message is validly signed
+// by evil.example and displays an address at bank.example, whose owner
+// asks for a refusal.
+func TestAFromThatShowsAnotherDomainIsNeverAligned(t *testing.T) {
+	for name, from := range map[string]string{
+		"address in a comment":  "ceo@bank.example (<a@evil.example>)",
+		"bare LF second header": "ceo@bank.example\nX-A: <a@evil.example>",
+		"two authors":           "ceo@bank.example, a@evil.example",
+		"two authors, reversed": "a@evil.example, ceo@bank.example",
+		"repeated header":       "a@evil.example\r\nFrom: ceo@bank.example",
+		"repeated, bare LF":     "a@evil.example\nFrom: ceo@bank.example",
+		"unreadable list":       "ceo@bank.example <a@evil.example>",
+		"bracket in local part": `"x<a@evil.example>"@bank.example`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw, keys := signedMessage(t, "evil.example", from, "hello")
+			res := Verify(t.Context(), Config{LookupTXT: keys}, "203.0.113.9", "", "relay.example", raw)
+			if res.Aligned || !res.Rejectable() {
+				t.Errorf("dmarc=%s policy=%q aligned=%v from=%s, want it refusable",
+					res.DMARC, res.DMARCPolicy, res.Aligned, res.HeaderFrom)
+			}
+		})
+	}
+}
+
+// The strictest policy counts whichever address comes first.
+func TestSeveralAuthorsTakeTheStrictestPolicy(t *testing.T) {
+	raw := []byte("From: a@evil.example, ceo@bank.example\r\n\r\nhi\r\n")
+	lookup := dmarcAt(map[string]string{
+		"_dmarc.evil.example": "v=DMARC1; p=none",
+		"_dmarc.bank.example": "v=DMARC1; p=reject",
+	})
+
+	res := Verify(t.Context(), Config{LookupTXT: lookup}, "203.0.113.9", "", "relay.example", raw)
+	if res.DMARCPolicy != "reject" || res.DMARC != ResultPermError {
+		t.Errorf("dmarc=%s policy=%q, want permerror and reject", res.DMARC, res.DMARCPolicy)
+	}
+}
+
+// Ordinary mail with an unusual display name still aligns.
+func TestAnOrdinaryDisplayNameStillAligns(t *testing.T) {
+	for _, from := range []string{
+		`"Boss, The" <boss@sender.example>`,
+		"=?gb2312?B?xOO6ww==?= <boss@sender.example>",
+		"=?x-unknown?Q?name?= <boss@sender.example>",
+		"boss@Sender.Example (The Boss)",
+	} {
+		raw, lookup := signedMessage(t, "sender.example", from, "hello")
+		if res := Verify(t.Context(), Config{LookupTXT: lookup}, "203.0.113.9", "", "relay.example", raw); !res.Aligned {
+			t.Errorf("%s: dmarc=%s dkim=%s, want aligned", from, res.DMARC, res.DKIM)
+		}
 	}
 }
