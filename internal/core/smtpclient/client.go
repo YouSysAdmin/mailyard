@@ -338,14 +338,15 @@ func sendViaClient(client *smtp.Client, auth smtp.Auth, msg *Message) error {
 		return wrapSendError("DATA", "", fmt.Errorf("smtp close failed: %w", err))
 	}
 
-	// The server holds the message once DATA is accepted. A failed
-	// QUIT after that changes nothing about who it reached.
-	quitErr := client.Quit()
+	// The server holds the message once DATA is accepted, so a failed
+	// QUIT is not a failed send. Returning it had the message sent
+	// again, by the next server in the group or by the next attempt.
+	_ = client.Quit()
 	if len(refused) > 0 {
 		return &RecipientRefusals{Refusals: refused, Delivered: true}
 	}
 
-	return quitErr
+	return nil
 }
 
 // FormatAddress renders a display name and an address as one RFC 5322
