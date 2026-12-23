@@ -342,7 +342,7 @@ func (s *Service) Ingest(ctx context.Context, d *dmodel.Domain, envelopeFrom str
 	// The id is still in the key, so an MTA retry of the same message
 	// is one row, but a different message under the same id is a
 	// different message.
-	rec.DedupHash = dedupHash(rec.MessageID, returnPath, envelopeTo, parsed.Subject, rec.Size)
+	rec.DedupHash = dedupHash(rec.MessageID, returnPath, envelopeTo, parsed.Headers, raw)
 	existing, err := s.Inbound.FindByDedupHash(ctx, d.ProjectID, rec.DedupHash)
 	if err != nil {
 		return nil, err
@@ -620,11 +620,35 @@ func rawDedupHash(sender string, recipients []string, raw []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// dedupHash fingerprints messages that carry no Message-ID so MTA
-// retries do not create duplicates.
-func dedupHash(messageID, sender string, recipients []string, subject string, size int64) string {
-	h := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%s|%s|%d",
-		messageID, strings.ToLower(sender), strings.ToLower(strings.Join(recipients, ",")), subject, size))
+// dedupHash fingerprints a message so an MTA's retry is not a second one.
+//
+// The body is in it. Without it, two reports with no Message-ID, one
+// subject and one length were one message, and the second was answered
+// 250 and dropped. The rest of the header is left out, because it
+// carries the trace lines each hop adds.
+func dedupHash(messageID, sender string, recipients []string, headers map[string]string, raw []byte) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "v2|%q|%q|%q|%q|%q|%q|%d|",
+		messageID, strings.ToLower(sender), strings.ToLower(strings.Join(recipients, ",")),
+		headers["Subject"], headers["From"], headers["Date"], len(raw))
+	_, _ = h.Write(bodyOf(raw))
 
-	return hex.EncodeToString(h[:])
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// bodyOf is what follows the header: everything after the first empty
+// line, or the whole message when there is none.
+func bodyOf(raw []byte) []byte {
+	for rest := raw; ; {
+		i := bytes.IndexByte(rest, '\n')
+		if i < 0 {
+			return raw
+		}
+
+		line := bytes.TrimRight(rest[:i], "\r")
+		rest = rest[i+1:]
+		if len(line) == 0 {
+			return rest
+		}
+	}
 }

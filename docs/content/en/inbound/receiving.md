@@ -65,8 +65,9 @@ traffic scores before turning refusal on.
 ## Deduplication
 
 A message is deduplicated per project on one key built from its `Message-ID` together with the envelope sender, the
-envelope recipients, the subject and the size. A `Message-ID` is whatever the sender typed, so it never settles a
-duplicate alone: a different message reusing an id is a different message. A message that will not parse is keyed on
+envelope recipients, the `From`, `Date` and `Subject` headers and the body. A `Message-ID` is whatever the sender typed,
+so it never settles a duplicate alone: a different message reusing an id is a different message. Two reports with the
+same subject and the same length are two messages as well. A message that will not parse is keyed on
 its raw bytes and envelope instead.
 
 A redelivery, which is normal SMTP behaviour after a timeout, is stored once. It is not refused: the sending server is

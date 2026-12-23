@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"testing"
 	"time"
 
@@ -65,7 +66,7 @@ func arrived(proj, messageID, hash string) *imodel.Email {
 func TestASecondCopyOfAMessageIsRefused(t *testing.T) {
 	s, proj, ctx := dedupStore(t)
 
-	hash := dedupHash("<abc@sender.test>", "sender@x.test", []string{"in@acme.test"}, "hello", 42)
+	hash := dedupHash("<abc@sender.test>", "sender@x.test", []string{"in@acme.test"}, nil, []byte("Subject: hello\r\n\r\nhello"))
 	if err := s.Put(ctx, arrived(proj, "<abc@sender.test>", hash)); err != nil {
 		t.Fatalf("first: %v", err)
 	}
@@ -83,7 +84,7 @@ func TestASecondCopyOfAMessageIsRefused(t *testing.T) {
 	// The SAME Message-ID over DIFFERENT content is a different
 	// message, not a duplicate - otherwise a stranger who can guess
 	// the id pre-empts the real message.
-	other := dedupHash("<abc@sender.test>", "sender@x.test", []string{"in@acme.test"}, "something else", 99)
+	other := dedupHash("<abc@sender.test>", "sender@x.test", []string{"in@acme.test"}, nil, []byte("Subject: hello\r\n\r\nother"))
 	if err := s.Put(ctx, arrived(proj, "<abc@sender.test>", other)); err != nil {
 		t.Fatalf("a different message under a reused Message-ID was refused: %v", err)
 	}
@@ -134,7 +135,7 @@ func TestTwoProjectsMayHoldTheSameMessage(t *testing.T) {
 		t.Fatalf("seed project: %v", err)
 	}
 
-	hash := dedupHash("<shared@sender.test>", "sender@x.test", []string{"in@acme.test"}, "hello", 42)
+	hash := dedupHash("<shared@sender.test>", "sender@x.test", []string{"in@acme.test"}, nil, []byte("Subject: hello\r\n\r\nhello"))
 	if err := s.Put(ctx, arrived(proj, "<shared@sender.test>", hash)); err != nil {
 		t.Fatalf("first project: %v", err)
 	}
@@ -155,7 +156,7 @@ func TestTheRowThatWonTheRaceIsWhatTheLoserReports(t *testing.T) {
 	s, proj, ctx := dedupStore(t)
 	svc := &Service{Inbound: s, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 
-	hash := dedupHash("<abc@sender.test>", "sender@x.test", []string{"in@acme.test"}, "hello", 42)
+	hash := dedupHash("<abc@sender.test>", "sender@x.test", []string{"in@acme.test"}, nil, []byte("Subject: hello\r\n\r\nhello"))
 	winner := arrived(proj, "<abc@sender.test>", hash)
 	if err := s.Put(ctx, winner); err != nil {
 		t.Fatalf("winner: %v", err)
@@ -191,5 +192,42 @@ func TestTheRowThatWonTheRaceIsWhatTheLoserReports(t *testing.T) {
 
 	if got := svc.duplicateOf(ctx, loser, errors.New("connection reset")); got != nil {
 		t.Error("a plain error was read as a duplicate")
+	}
+}
+
+// What makes two messages one. The body counts, whatever else agrees:
+// nightly reports with one subject and one length and no Message-ID were
+// taken for retries of the first and dropped behind a 250. A trace line
+// does not, or a retry through another hop would be a second message.
+func TestTheBodyDecidesWhatIsARetry(t *testing.T) {
+	headers := map[string]string{"Subject": "Backup", "From": "cron@x.test", "Date": "Tue, 22 Dec 2026 01:00:00 +0000"}
+	key := func(h map[string]string, raw string) string {
+		return dedupHash("", "cron@x.test", []string{"in@acme.test"}, h, []byte(raw))
+	}
+	first := key(headers, "Received: a\r\nSubject: Backup\r\n\r\nhost-1 ok\r\n\r\nend")
+
+	if got := key(headers, "Received: b\r\nSubject: Backup\r\n\r\nhost-1 ok\r\n\r\nend"); got != first {
+		t.Error("a retry with another trace line is a different message")
+	}
+
+	if got := key(headers, "Received: a\r\nSubject: Backup\r\n\r\nhost-2 ok\r\n\r\nend"); got == first {
+		t.Error("another body of the same length is the same message")
+	}
+
+	later := maps.Clone(headers)
+	later["Date"] = "Wed, 23 Dec 2026 01:00:00 +0000"
+	if got := key(later, "Received: a\r\nSubject: Backup\r\n\r\nhost-1 ok\r\n\r\nend"); got == first {
+		t.Error("the same report a day later is the same message")
+	}
+
+	for raw, want := range map[string]string{
+		"A: b\r\n\r\nx\r\n\r\ny": "x\r\n\r\ny",
+		"A: b\n\nx":              "x",
+		"A: b\r\n":               "A: b\r\n",
+		"":                       "",
+	} {
+		if got := string(bodyOf([]byte(raw))); got != want {
+			t.Errorf("bodyOf(%q) = %q, want %q", raw, got, want)
+		}
 	}
 }
