@@ -53,7 +53,11 @@ type Worker struct {
 	// before Start. See Wake.
 	Broadcast func()
 
-	wake    chan struct{}
+	wake chan struct{}
+
+	// freed is signalled when a pool goroutine finishes a job, so the
+	// slot is refilled without waiting for the ticker.
+	freed   chan struct{}
 	jobs    chan *emailmodel.Email
 	stop    chan struct{}
 	wg      sync.WaitGroup
@@ -73,6 +77,12 @@ type Worker struct {
 	// lastRecover is when pollOnce last ran the stuck-row recovery.
 	// Read and written only by the poll loop.
 	lastRecover time.Time
+
+	// lastPoll and lastPollTook are when the previous poll ended and
+	// how long it ran, which paces the polls a freed slot asks for.
+	// Read and written only by the poll loop.
+	lastPoll     time.Time
+	lastPollTook time.Duration
 }
 
 // NewWorker builds a Worker.
@@ -87,6 +97,7 @@ func NewWorker(src Source, proc Processor, cfg Config, log *slog.Logger) *Worker
 		abort:    abort,
 		log:      log,
 		wake:     make(chan struct{}, 1),
+		freed:    make(chan struct{}, 1),
 		jobs:     make(chan *emailmodel.Email),
 		stop:     make(chan struct{}),
 	}
@@ -150,10 +161,16 @@ func (w *Worker) Start(ctx context.Context) {
 
 	ticker := time.Tick(w.cfg.PollInterval)
 	for {
+		began := time.Now()
 		w.pollOnce(ctx)
+		w.lastPoll = time.Now()
+		w.lastPollTook = w.lastPoll.Sub(began)
+
 		select {
 		case <-ticker:
 		case <-w.wake:
+		case <-w.freed:
+			w.pace(ctx)
 		case <-w.stop:
 			close(w.jobs)
 
@@ -163,6 +180,27 @@ func (w *Worker) Start(ctx context.Context) {
 
 			return
 		}
+	}
+}
+
+// pace holds a poll asked for by a freed slot until twice the previous
+// poll's own duration has passed. A claim ranks every due row, so its
+// cost grows with the backlog, and without this a long queue would keep
+// the database on claims alone. Never longer than PollInterval, and a
+// shutdown is left for the caller's select.
+func (w *Worker) pace(ctx context.Context) {
+	wait := min(2*w.lastPollTook, w.cfg.PollInterval) - time.Since(w.lastPoll)
+	if wait <= 0 {
+		return
+	}
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+	case <-w.stop:
+	case <-ctx.Done():
 	}
 }
 
@@ -271,6 +309,12 @@ func (w *Worker) deliver(ctx context.Context, ready func()) {
 		if ready != nil {
 			ready()
 			ready = nil
+		} else {
+			// Counted idle above, so the poll this asks for sees the slot.
+			select {
+			case w.freed <- struct{}{}:
+			default:
+			}
 		}
 
 		job, ok := <-w.jobs
