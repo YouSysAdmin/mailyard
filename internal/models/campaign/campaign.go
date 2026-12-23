@@ -165,6 +165,10 @@ type Message struct {
 	OpenedAt     *time.Time `json:"opened_at,omitempty"`
 	ClickedAt    *time.Time `json:"clicked_at,omitempty"`
 
+	// Attempts is how often the runner tried to hand the message to the
+	// mail queue. Runner state, not part of any response.
+	Attempts int `json:"-"`
+
 	// UnsubscribedAt is when the recipient unsubscribed through this
 	// message's link, whichever scope they chose. The durable record:
 	// the tracking event behind it is swept by retention.

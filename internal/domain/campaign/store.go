@@ -465,7 +465,7 @@ func (s *Store) HasMessages(ctx context.Context, campaignID string) (bool, error
 
 const messageSelect = `
 SELECT id, campaign_id, subscriber_id, email_id, status, error_message, variant,
-       deliver_at, sent_at, opened_at, clicked_at, unsubscribed_at, created_at
+       deliver_at, sent_at, opened_at, clicked_at, unsubscribed_at, created_at, attempts
 FROM campaign_messages`
 
 // PendingDue returns pending messages whose deliver_at (when set) has
@@ -516,41 +516,13 @@ func (s *Store) NextDeliverAt(ctx context.Context, campaignID string) (*time.Tim
 	return &t.Time, nil
 }
 
-// UpdateMessage writes status, error, and optionally the email link.
-func (s *Store) UpdateMessage(ctx context.Context, id, status, errMsg, emailID string) error {
-	// NullStr here, or every call without an email id fails.
-	//
-	// email_id is a uuid column, so Postgres types the parameter as uuid,
-	// and the parameter is bound before the CASE picks a branch. An empty
-	// string is therefore rejected as a malformed uuid whichever branch
-	// would have run. Both callers that pass no id hit this: the runner
-	// marking a message failed, and the runner marking one skipped. The
-	// statement prepares cleanly, which is why the schema guard cannot
-	// see it, and then answers 22P02 on execute.
-	//
-	// The damage is quiet. The row stays pending, CountPending never
-	// reaches zero, complete() never runs, and the campaign redelivers
-	// the same failing message on every batch. One recipient
-	// unsubscribing between fan-out and delivery is enough to trigger it.
-	//
-	// The CASE stays, and now tests for NULL, so a caller with no id
-	// still leaves an id that was already recorded alone.
-	_, err := s.Exec(ctx, `
-        UPDATE campaign_messages
-        SET status = ?, error_message = ?,
-            email_id = COALESCE(?::uuid, email_id)
-        WHERE id = ?
-    `, status, errMsg, database.NullStr(emailID), id)
-
-	return err
-}
-
-// QueueMessage records that a pending message's email is in the queue.
-// Fenced on pending, so a cancel that skipped the message meanwhile is
-// not overwritten. Reports whether it did.
+// QueueMessage claims a pending message for the email about to be sent
+// for it. Fenced on pending, so of two runners holding the same batch
+// one sends, and a cancel that skipped the message meanwhile is not
+// overwritten. Reports whether it did.
 func (s *Store) QueueMessage(ctx context.Context, id, emailID string) (bool, error) {
 	res, err := s.Exec(ctx, `
-        UPDATE campaign_messages SET status = ?, error_message = '', email_id = ?
+        UPDATE campaign_messages SET status = ?, error_message = '', email_id = ?, attempts = attempts + 1
         WHERE id = ? AND status = ?
     `, cmodel.MsgQueued, emailID, id, cmodel.MsgPending)
 	if err != nil {
@@ -560,6 +532,120 @@ func (s *Store) QueueMessage(ctx context.Context, id, emailID string) (bool, err
 	n, err := res.RowsAffected()
 
 	return n > 0, err
+}
+
+// SettleMessage records the runner's own outcome for a message.
+// emailID is the claim the caller took with QueueMessage, or empty when
+// it took none. Written only while that is still true, so a runner that
+// lost the message to another one, or to the worker's outcome, changes
+// nothing.
+//
+// NullStr, because email_id is a uuid column and Postgres types the
+// parameter as uuid: an empty string answers 22P02 on execute, though
+// the statement prepares cleanly. The row then stayed pending and the
+// campaign redelivered the same failing message on every batch.
+func (s *Store) SettleMessage(ctx context.Context, id, emailID, status, errMsg string) error {
+	_, err := s.Exec(ctx, `
+        UPDATE campaign_messages SET status = ?, error_message = ?
+        WHERE id = ?
+          AND ((?::uuid IS NULL AND status = 'pending')
+            OR (email_id = ? AND status = 'queued'))
+    `, status, errMsg, id, database.NullStr(emailID), database.NullStr(emailID))
+
+	return err
+}
+
+// ReleaseMessage gives a claimed message back, for a send that was
+// refused and is to be tried again. A campaign cancelled meanwhile has
+// already skipped what was pending, so there it is skipped as well. The
+// attempt is given back too, since a full quota says nothing against it.
+func (s *Store) ReleaseMessage(ctx context.Context, projID, id, emailID string) error {
+	_, err := s.Exec(ctx, `
+        UPDATE campaign_messages m SET
+            status = CASE WHEN EXISTS (
+                SELECT 1 FROM campaigns c WHERE c.id = m.campaign_id AND c.project_id = ? AND c.status = 'cancelled'
+            ) THEN 'skipped' ELSE 'pending' END,
+            email_id = NULL,
+            attempts = GREATEST(m.attempts - 1, 0)
+        WHERE m.id = ? AND m.email_id = ? AND m.status = 'queued'
+    `, projID, id, emailID)
+
+	return err
+}
+
+// DeferMessage puts a pending message off until a later time, after a
+// failure that is not about the message. The one that makes attempts
+// reach limit fails it instead, with the reason.
+func (s *Store) DeferMessage(ctx context.Context, id string, until time.Time, limit int, reason string) error {
+	_, err := s.Exec(ctx, `
+        UPDATE campaign_messages SET
+            attempts      = attempts + 1,
+            status        = CASE WHEN attempts + 1 >= ? THEN 'failed' ELSE 'pending' END,
+            error_message = ?,
+            deliver_at    = ?
+        WHERE id = ? AND status = 'pending'
+    `, limit, reason, until, id)
+
+	return err
+}
+
+// RecoverUnsent looks for claimed messages whose email was never
+// written, which is a runner that died between the two. One claimed
+// before stale goes back to pending, one claimed before lost is failed
+// instead: its email may equally have been sent and purged since, and
+// sending twice is the worse guess. So is one already tried limit times.
+// Reports how many went back, and how
+// many are younger than stale and so may still be on their way.
+//
+// The claim time is the email id's own, minted right before the claim.
+// since is no later than the campaign's first email and keeps the look
+// into the partitioned emails table to the days that can hold one.
+func (s *Store) RecoverUnsent(ctx context.Context, projID, campaignID string, since, stale, lost time.Time, limit int) (recovered, waiting int, err error) {
+	rows, err := s.Query(ctx, `
+        UPDATE campaign_messages m SET
+            status        = CASE WHEN m.email_id >= ?::uuid AND m.attempts < ? THEN 'pending' ELSE 'failed' END,
+            error_message = CASE WHEN m.email_id >= ?::uuid AND m.attempts < ? THEN ''
+                ELSE COALESCE(NULLIF(m.error_message, ''), 'the message was never handed to the mail queue') END,
+            email_id      = NULL
+        WHERE m.campaign_id = ? AND m.status = 'queued' AND m.email_id < ?::uuid
+          AND NOT EXISTS (
+              SELECT 1 FROM emails e
+              WHERE e.id = m.email_id AND e.project_id = ? AND e.created_at >= ?
+          )
+        RETURNING m.status
+    `, ids.Floor(lost), limit, ids.Floor(lost), limit, campaignID, ids.Floor(stale), projID, since)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var status string
+		if err := rows.Scan(&status); err != nil {
+			return 0, 0, err
+		}
+
+		if status == cmodel.MsgPending {
+			recovered++
+		}
+	}
+
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+
+	_ = rows.Close()
+
+	err = s.QueryRow(ctx, `
+        SELECT COUNT(*) FROM campaign_messages m
+        WHERE m.campaign_id = ? AND m.status = 'queued' AND m.email_id >= ?::uuid
+          AND NOT EXISTS (
+              SELECT 1 FROM emails e
+              WHERE e.id = m.email_id AND e.project_id = ? AND e.created_at >= ?
+          )
+    `, campaignID, ids.Floor(stale), projID, since).Scan(&waiting)
+
+	return recovered, waiting, err
 }
 
 // MarkMessageByEmail syncs the message with its email's terminal
@@ -763,7 +849,7 @@ func scanMessage(r interface{ Scan(...any) error }) (*cmodel.Message, error) {
 	var m cmodel.Message
 	var deliverAt, sentAt, openedAt, clickedAt, unsubscribedAt sql.NullTime
 	if err := r.Scan(&m.ID, &m.CampaignID, &m.SubscriberID, database.Str(&m.EmailID), &m.Status,
-		&m.ErrorMessage, &m.Variant, &deliverAt, &sentAt, &openedAt, &clickedAt, &unsubscribedAt, &m.CreatedAt); err != nil {
+		&m.ErrorMessage, &m.Variant, &deliverAt, &sentAt, &openedAt, &clickedAt, &unsubscribedAt, &m.CreatedAt, &m.Attempts); err != nil {
 		return nil, err
 	}
 

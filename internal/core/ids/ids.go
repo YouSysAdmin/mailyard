@@ -8,6 +8,7 @@
 package ids
 
 import (
+	"fmt"
 	"time"
 	"uuid"
 )
@@ -22,6 +23,13 @@ import (
 // which sort in increasing order").
 func New() string {
 	return uuid.NewV7().String()
+}
+
+// Floor returns the lowest id that could have been minted at t, for
+// comparing an id column against a moment. It names no row and is never
+// stored.
+func Floor(t time.Time) string {
+	return fmt.Sprintf("%08x-%04x-7000-8000-000000000000", t.UnixMilli()>>16, t.UnixMilli()&0xffff)
 }
 
 // Valid reports whether s is a uuid at all, which is what a filter

@@ -41,7 +41,8 @@ func TestMarkingAMessageWithNoEmailIDSucceeds(t *testing.T) {
 		t.Fatalf("seed message: %v", err)
 	}
 
-	// The two calls the runner actually makes with no id.
+	// The two calls the runner actually makes with no id, each from a
+	// message still pending.
 	for _, tc := range []struct {
 		status string
 		reason string
@@ -49,7 +50,12 @@ func TestMarkingAMessageWithNoEmailIDSucceeds(t *testing.T) {
 		{cmodel.MsgSkipped, "recipient is suppressed"},
 		{cmodel.MsgFailed, "no route for this send"},
 	} {
-		if err := s.UpdateMessage(ctx, msg.ID, tc.status, tc.reason, ""); err != nil {
+		if _, err := db.ExecContext(ctx,
+			`UPDATE campaign_messages SET status = 'pending' WHERE id = $1`, msg.ID); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := s.SettleMessage(ctx, msg.ID, "", tc.status, tc.reason); err != nil {
 			t.Fatalf("marking %s with no email id: %v", tc.status, err)
 		}
 
@@ -71,9 +77,10 @@ func TestMarkingAMessageWithNoEmailIDSucceeds(t *testing.T) {
 	}
 }
 
-// An id already recorded is not cleared by a later update that names
-// none, which is what the CASE is for.
-func TestAnEmptyEmailIDLeavesARecordedOneAlone(t *testing.T) {
+// A runner that no longer holds the message changes nothing: not one
+// without a claim, not one with somebody else's, and not its own once
+// the worker's outcome has landed.
+func TestOnlyTheClaimHolderSettlesAMessage(t *testing.T) {
 	db := dbtest.Open(t)
 	dbtest.Migrate(t, db)
 	s := &Store{Base: database.NewBase(db)}
@@ -88,25 +95,56 @@ func TestAnEmptyEmailIDLeavesARecordedOneAlone(t *testing.T) {
 		t.Fatalf("seed message: %v", err)
 	}
 
-	emailID := ids.New()
-	if err := s.UpdateMessage(ctx, msg.ID, cmodel.MsgSent, "", emailID); err != nil {
-		t.Fatalf("record the send: %v", err)
+	expect := func(when, status, emailID string) {
+		t.Helper()
+		got, err := s.GetMessageAny(ctx, msg.ID)
+		if err != nil || got == nil {
+			t.Fatalf("%s: read message: %v", when, err)
+		}
+
+		if got.Status != status || got.EmailID != emailID {
+			t.Errorf("%s: status %q email %q, want %q and %q", when, got.Status, got.EmailID, status, emailID)
+		}
 	}
 
-	// A later update with no id - a bounce turning it into a failure.
-	if err := s.UpdateMessage(ctx, msg.ID, cmodel.MsgFailed, "bounced", ""); err != nil {
-		t.Fatalf("later update: %v", err)
+	mine := ids.New()
+	if ok, err := s.QueueMessage(ctx, msg.ID, mine); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
 	}
 
-	var got string
-	if err := db.QueryRowContext(ctx,
-		`SELECT COALESCE(email_id::text, '') FROM campaign_messages WHERE id = $1`,
-		msg.ID).Scan(&got); err != nil {
-		t.Fatalf("read back: %v", err)
+	if ok, err := s.QueueMessage(ctx, msg.ID, ids.New()); err != nil || ok {
+		t.Fatalf("a second claim: %v %v, want refused", ok, err)
 	}
 
-	if got != emailID {
-		t.Errorf("email_id = %q, want it kept (%s) - the message it names is the "+
-			"only link from this row to the delivery log", got, emailID)
+	for _, other := range []string{"", ids.New()} {
+		if err := s.SettleMessage(ctx, msg.ID, other, cmodel.MsgFailed, "not mine"); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := s.ReleaseMessage(ctx, c.ProjectID, msg.ID, ids.New()); err != nil {
+			t.Fatal(err)
+		}
+
+		expect("somebody else's outcome", cmodel.MsgQueued, mine)
 	}
+
+	if err := s.ReleaseMessage(ctx, c.ProjectID, msg.ID, mine); err != nil {
+		t.Fatal(err)
+	}
+
+	expect("released", cmodel.MsgPending, "")
+
+	if ok, err := s.QueueMessage(ctx, msg.ID, mine); err != nil || !ok {
+		t.Fatalf("claim again: %v %v", ok, err)
+	}
+
+	if _, err := s.MarkMessageByEmail(ctx, mine, cmodel.MsgSent, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.SettleMessage(ctx, msg.ID, mine, cmodel.MsgFailed, "late"); err != nil {
+		t.Fatal(err)
+	}
+
+	expect("after the worker's outcome", cmodel.MsgSent, mine)
 }

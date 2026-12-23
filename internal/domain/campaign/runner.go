@@ -35,6 +35,27 @@ import (
 // claimLease bounds how long a crashed batch blocks its campaign.
 const claimLease = 2 * time.Minute
 
+// sendTimeout bounds handing one message to the email service.
+// unsentAfter is how old a claim with no email behind it must be before
+// its runner is taken for dead, and has to stay well above sendTimeout:
+// a send still running past it would go out twice. lostAfter is how old
+// before the message is failed rather than sent.
+const (
+	sendTimeout = 2 * time.Minute
+	unsentAfter = 10 * time.Minute
+	lostAfter   = 24 * time.Hour
+)
+
+// maxHandoffs is how many times a message is tried before a failure that
+// is not its own ends it, which with deferral is about three hours.
+const maxHandoffs = 10
+
+// deferral is how long to wait after the given number of failed tries: a
+// minute, doubling to half an hour.
+func deferral(attempts int) time.Duration {
+	return min(time.Minute<<min(max(attempts, 0), 10), 30*time.Minute)
+}
+
 // msgOptedOut is the reason a message to a per-list opt-out carries.
 const msgOptedOut = "opted out of the list"
 
@@ -257,7 +278,32 @@ func (r *Runner) processBatch(ctx context.Context, c *cmodel.Campaign) {
 		return
 	}
 
-	if remaining == 0 {
+	// Nothing left to send, or nothing due: the moment to look for
+	// messages a runner claimed and died holding. The campaign is not
+	// finished while one is unaccounted for.
+	recovered, waiting := 0, 0
+	if remaining == 0 || len(batch) == 0 {
+		now := time.Now().UTC()
+		since := c.CreatedAt
+		if c.StartedAt != nil {
+			since = *c.StartedAt
+		}
+
+		recovered, waiting, err = r.Store.Campaign.RecoverUnsent(ctx, c.ProjectID, c.ID,
+			since.Add(-time.Hour), now.Add(-unsentAfter), now.Add(-lostAfter), maxHandoffs)
+		if err != nil {
+			r.Log.Error("campaign: recover unsent", "campaign_id", c.ID, "err", err)
+
+			return
+		}
+
+		if recovered > 0 {
+			r.Log.Warn("campaign: messages claimed and never sent are pending again",
+				"campaign_id", c.ID, "messages", recovered)
+		}
+	}
+
+	if remaining == 0 && recovered == 0 && waiting == 0 {
 		r.complete(ctx, c)
 
 		return
@@ -270,12 +316,18 @@ func (r *Runner) processBatch(ctx context.Context, c *cmodel.Campaign) {
 		next = next.Add(time.Duration(float64(len(batch)) / float64(c.SendRate) * float64(time.Minute)))
 	}
 
-	if len(batch) == 0 {
+	if len(batch) == 0 && recovered == 0 && waiting == 0 {
 		if nd, err := r.Store.Campaign.NextDeliverAt(ctx, c.ID); err == nil && nd != nil && nd.After(next) {
 			next = *nd
 		} else {
 			next = next.Add(r.PollInterval)
 		}
+	}
+
+	// Still unaccounted for, so look again on the next poll and not at
+	// once.
+	if floor := time.Now().UTC().Add(r.PollInterval); recovered+waiting > 0 && next.Before(floor) {
+		next = floor
 	}
 
 	// A quota pause means try again once the window has moved, and it
@@ -374,9 +426,12 @@ func (r *Runner) fanOut(ctx context.Context, c *cmodel.Campaign) error {
 // whether it stopped on a quota rejection, which processBatch turns
 // into a delay - a quota pause with no delay is an immediate re-claim.
 func (r *Runner) deliverBatch(ctx context.Context, c *cmodel.Campaign, batch []*cmodel.Message) (quotaPaused bool) {
-	queued, failed := 0, 0
+	queued, failed, deferred := 0, 0, 0
 	b := &batchMemo{resolve: r.EmailService.ResolveTemplate, links: map[string]bool{}}
 	for _, m := range batch {
+		// Set by deliverMessage once it has claimed the message.
+		m.EmailID = ""
+
 		select {
 		case <-r.stop:
 			return false
@@ -402,7 +457,7 @@ func (r *Runner) deliverBatch(ctx context.Context, c *cmodel.Campaign, batch []*
 			r.Log.Error("campaign: read status", "campaign_id", c.ID, "err", err)
 		} else if status != cmodel.StatusSending {
 			r.Log.Info("campaign: batch stopped early",
-				"campaign_id", c.ID, "status", status, "queued", queued, "remaining", len(batch)-queued-failed)
+				"campaign_id", c.ID, "status", status, "queued", queued, "remaining", len(batch)-queued-failed-deferred)
 
 			return false
 		}
@@ -424,8 +479,24 @@ func (r *Runner) deliverBatch(ctx context.Context, c *cmodel.Campaign, batch []*
 				return true
 			}
 
+			// Shutting down. What was claimed stays claimed.
+			if ctx.Err() != nil {
+				return false
+			}
+
+			// Only a refusal is about this message. Anything else is a
+			// database or a store that did not answer, and failing on it
+			// cost the recipient the campaign over one dropped
+			// connection.
+			if _, refused := errors.AsType[*email.RequestError](err); !refused {
+				deferred++
+				r.putOff(ctx, c, m, err)
+
+				continue
+			}
+
 			failed++
-			if uerr := r.Store.Campaign.UpdateMessage(ctx, m.ID, cmodel.MsgFailed, err.Error(), ""); uerr != nil {
+			if uerr := r.Store.Campaign.SettleMessage(ctx, m.ID, m.EmailID, cmodel.MsgFailed, err.Error()); uerr != nil {
 				r.Log.Error("campaign: update message", "message_id", m.ID, "err", uerr)
 			}
 
@@ -436,9 +507,31 @@ func (r *Runner) deliverBatch(ctx context.Context, c *cmodel.Campaign, batch []*
 	}
 
 	r.Log.Info("campaign: batch processed",
-		"campaign_id", c.ID, "queued", queued, "failed", failed)
+		"campaign_id", c.ID, "queued", queued, "failed", failed, "deferred", deferred)
 
 	return false
+}
+
+// putOff leaves a message to be tried again.
+//
+// One already claimed keeps its claim: the error may have come back from
+// a commit that landed, and only RecoverUnsent, which looks for the email
+// row once the claim is old, can tell. Until then it carries the reason.
+func (r *Runner) putOff(ctx context.Context, c *cmodel.Campaign, m *cmodel.Message, cause error) {
+	r.Log.Warn("campaign: message put off", "campaign_id", c.ID, "message_id", m.ID,
+		"attempts", m.Attempts+1, "claimed", m.EmailID != "", "err", cause)
+
+	var err error
+	if m.EmailID != "" {
+		err = r.Store.Campaign.SettleMessage(ctx, m.ID, m.EmailID, cmodel.MsgQueued, cause.Error())
+	} else {
+		err = r.Store.Campaign.DeferMessage(ctx, m.ID,
+			time.Now().UTC().Add(deferral(m.Attempts)), maxHandoffs, cause.Error())
+	}
+
+	if err != nil {
+		r.Log.Error("campaign: put off message", "message_id", m.ID, "err", err)
+	}
 }
 
 // deliverMessage renders the campaign template for one subscriber and
@@ -450,7 +543,7 @@ func (r *Runner) deliverMessage(ctx context.Context, c *cmodel.Campaign, m *cmod
 	}
 
 	if sub == nil || sub.Status != submodel.StatusSubscribed {
-		return r.Store.Campaign.UpdateMessage(ctx, m.ID, cmodel.MsgSkipped, "subscriber missing or no longer subscribed", "")
+		return r.Store.Campaign.SettleMessage(ctx, m.ID, "", cmodel.MsgSkipped, "subscriber missing or no longer subscribed")
 	}
 
 	// An opt-out from this list made after the fan-out counts as much
@@ -461,7 +554,7 @@ func (r *Runner) deliverMessage(ctx context.Context, c *cmodel.Campaign, m *cmod
 	}
 
 	if optedOut {
-		return r.Store.Campaign.UpdateMessage(ctx, m.ID, cmodel.MsgSkipped, msgOptedOut, "")
+		return r.Store.Campaign.SettleMessage(ctx, m.ID, "", cmodel.MsgSkipped, msgOptedOut)
 	}
 
 	out, t, err := renderForSubscriber(ctx, b.resolveTemplate, c, m.Variant, sub)
@@ -477,6 +570,10 @@ func (r *Runner) deliverMessage(ctx context.Context, c *cmodel.Campaign, m *cmod
 	}
 
 	req := &email.SendRequest{
+		// Minted here, before the row exists, so the message can be
+		// claimed under it and the web view token can embed it. The
+		// service honors the pinned id.
+		ID:      ids.New(),
 		From:    sender,
 		ReplyTo: c.ReplyTo,
 		To:      []string{sub.Email},
@@ -497,35 +594,70 @@ func (r *Runner) deliverMessage(ctx context.Context, c *cmodel.Campaign, m *cmod
 	}
 
 	r.applyTracking(ctx, c, m, req, b.links)
-	e, _, err := r.EmailService.Send(ctx, c.ProjectID, c.CreatedBy, "", req)
-	if err != nil {
+
+	// Claimed BEFORE the send. The other order left a window in which
+	// the email existed and the message was still pending, and a second
+	// runner, a crash or a pause and resume in it sent the recipient a
+	// second copy.
+	claimed, err := r.Store.Campaign.QueueMessage(ctx, m.ID, req.ID)
+	if err != nil || !claimed {
 		return err
 	}
 
-	// The message row must record what Send just did even while ctx is
-	// being cancelled for shutdown. Send wrote the email row - if the
-	// write below is refused on a dead context, the campaign message
-	// stays pending and the next start sends this recipient a second
-	// copy of a message that is already in the queue.
+	m.EmailID = req.ID
+
+	// What happened must be recorded even while ctx is being cancelled
+	// for shutdown.
 	fctx := context.WithoutCancel(ctx)
-	if e.Status == emailmodel.StatusSuppressed {
-		return r.Store.Campaign.UpdateMessage(fctx, m.ID, cmodel.MsgSkipped, "recipient suppressed", e.ID)
-	}
+	sctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
 
-	queued, err := r.Store.Campaign.QueueMessage(fctx, m.ID, e.ID)
-	if err != nil || queued {
+	e, _, err := r.EmailService.Send(sctx, c.ProjectID, c.CreatedBy, "", req)
+	if err != nil {
+		// Cut off, so the email may or may not have been written. The
+		// claim stands and RecoverUnsent decides by looking for the row.
+		if sctx.Err() != nil {
+			r.Log.Warn("campaign: a send was cut off, its message stays claimed",
+				"campaign_id", c.ID, "message_id", m.ID, "err", err)
+
+			return nil
+		}
+
+		if _, held := errors.AsType[*quota.Error](err); held {
+			if rerr := r.Store.Campaign.ReleaseMessage(fctx, c.ProjectID, m.ID, req.ID); rerr != nil {
+				r.Log.Error("campaign: release message", "message_id", m.ID, "err", rerr)
+			}
+		}
+
 		return err
 	}
 
-	// The campaign was cancelled while this message was being sent, and
-	// the cancel already marked it skipped. The email is withdrawn to
-	// match. When a worker took it first it is going out, and the
-	// message is linked so the worker's outcome lands on it.
-	if _, cerr := r.EmailService.Cancel(fctx, c.ProjectID, e.ID); cerr != nil {
-		r.Log.Info("campaign: email of a cancelled message already claimed",
-			"campaign_id", c.ID, "email_id", e.ID, "reason", cerr.Error())
+	if e.Status == emailmodel.StatusSuppressed {
+		// The email row exists, so nothing would come back for this one:
+		// a write that failed is settled as a refusal instead.
+		if err := r.Store.Campaign.SettleMessage(fctx, m.ID, req.ID, cmodel.MsgSkipped, "recipient suppressed"); err != nil {
+			return email.NewRequestError("recipient suppressed")
+		}
 
-		return r.Store.Campaign.UpdateMessage(fctx, m.ID, cmodel.MsgQueued, "", e.ID)
+		return nil
+	}
+
+	// A cancel skips what is pending, and this message was claimed. Its
+	// email is withdrawn to match, which settles the message. When a
+	// worker took it first it is going out, and the worker's outcome
+	// lands on the message.
+	status, err := r.Store.Campaign.Status(fctx, c.ProjectID, c.ID)
+	if err != nil {
+		r.Log.Error("campaign: read status", "campaign_id", c.ID, "err", err)
+
+		return nil
+	}
+
+	if status == cmodel.StatusCancelled {
+		if _, cerr := r.EmailService.Cancel(fctx, c.ProjectID, e.ID); cerr != nil {
+			r.Log.Info("campaign: email of a cancelled campaign already claimed",
+				"campaign_id", c.ID, "email_id", e.ID, "reason", cerr.Error())
+		}
 	}
 
 	return nil
@@ -665,13 +797,9 @@ func (r *Runner) applyTracking(ctx context.Context, c *cmodel.Campaign, m *cmode
 		return
 	}
 
-	// The email id is minted here so the web view token can embed it
-	// before the row exists. The service honors the pinned id.
-	//
 	// A campaign that turned its unsubscribe off gets an empty link, so
 	// the sentinel is stripped rather than left as a dead href, and
 	// neither List-Unsubscribe header is written below.
-	req.ID = ids.New()
 	system := tracking.Links{WebView: r.Tracking.WebViewURL(req.ID)}
 	if !c.UnsubscribeDisabled {
 		system.Unsubscribe = r.Tracking.UnsubscribeURL(m.ID)
@@ -681,8 +809,7 @@ func (r *Runner) applyTracking(ctx context.Context, c *cmodel.Campaign, m *cmode
 	req.HTML = tracking.SubstituteSystemLinks(req.HTML, system)
 	req.Text = tracking.SubstituteSystemLinks(req.Text, system)
 
-	// Keyed on the EMAIL id, like every other tracked send - the id was
-	// minted just above precisely so it exists before the row does.
+	// Keyed on the EMAIL id, like every other tracked send.
 	// Link tallies stay grouped by campaign.
 	html, links := r.Tracking.ProcessHTML(req.HTML, tracking.TrackOpts{
 		EmailID: req.ID, LinkScope: c.ID, Opens: true, Clicks: true,

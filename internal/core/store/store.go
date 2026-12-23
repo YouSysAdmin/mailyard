@@ -1109,11 +1109,21 @@ type CampaignStore interface {
 	PendingDue(ctx context.Context, campaignID string, now time.Time, limit int) ([]*campaign.Message, error)
 	CountPending(ctx context.Context, campaignID string) (int, error)
 	NextDeliverAt(ctx context.Context, campaignID string) (*time.Time, error)
-	UpdateMessage(ctx context.Context, id, status, errMsg, emailID string) error
 
-	// QueueMessage links a pending message to its email, false when the
-	// message stopped being pending first.
+	// QueueMessage claims a pending message for the email about to be
+	// sent, false when somebody else took it or it was skipped first.
 	QueueMessage(ctx context.Context, id, emailID string) (bool, error)
+
+	// SettleMessage and ReleaseMessage write only while the caller's
+	// claim still stands - see the store methods.
+	SettleMessage(ctx context.Context, id, emailID, status, errMsg string) error
+	ReleaseMessage(ctx context.Context, projID, id, emailID string) error
+
+	// DeferMessage puts a pending message off, or fails it at the limit.
+	DeferMessage(ctx context.Context, id string, until time.Time, limit int, reason string) error
+
+	// RecoverUnsent finds claimed messages no email was written for.
+	RecoverUnsent(ctx context.Context, projID, campaignID string, since, stale, lost time.Time, limit int) (recovered, waiting int, err error)
 	MarkMessageByEmail(ctx context.Context, emailID, status, errMsg string) (string, error)
 
 	// ClaimSettled stamps a completed campaign with nothing left in
