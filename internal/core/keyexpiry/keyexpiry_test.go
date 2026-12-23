@@ -4,9 +4,11 @@ package keyexpiry
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	nmodel "github.com/yousysadmin/mailyard/internal/models/notification"
@@ -22,10 +24,15 @@ func (f *fakeStore) SigningExpiringBefore(context.Context, time.Time) ([]*smodel
 type fakeMail struct {
 	sent map[string]int
 	last string
+	err  error
 }
 
 func (m *fakeMail) Enabled() bool { return true }
 func (m *fakeMail) Send(_ context.Context, to []string, subject, _, text string) error {
+	if m.err != nil {
+		return m.err
+	}
+
 	if m.sent == nil {
 		m.sent = map[string]int{}
 	}
@@ -53,9 +60,9 @@ func checker(rows []*smodel.SigningKey, mail *fakeMail) *Checker {
 	}
 }
 
-// Each project hears about its own keys, once a day however often the
-// sweep runs, and a quiet installation hears nothing.
-func TestEachProjectIsMailedOnceADayAboutItsOwnKeys(t *testing.T) {
+// Each project hears about its own keys and a quiet installation hears
+// nothing.
+func TestEachProjectIsMailedAboutItsOwnKeys(t *testing.T) {
 	mail := &fakeMail{}
 	if err := checker(nil, mail).Run(t.Context()); err != nil || len(mail.sent) != 0 {
 		t.Fatalf("quiet sweep: %v, mailed %v", err, mail.sent)
@@ -78,6 +85,48 @@ func TestEachProjectIsMailedOnceADayAboutItsOwnKeys(t *testing.T) {
 
 	if !strings.Contains(mail.last, "EXPIRED") && !strings.Contains(mail.last, "within a week") {
 		t.Errorf("the digest does not carry the urgency:\n%s", mail.last)
+	}
+}
+
+// A key nobody renews is mailed about as it comes closer, not every day
+// of the month before it runs out and every day after.
+func TestAKeyIsMailedAboutOncePerStage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mail := &fakeMail{}
+		c := checker([]*smodel.SigningKey{key("p1", "billing@one.example", 30*24*time.Hour-time.Hour)}, mail)
+
+		// Sixty days of the job's own six hour round.
+		for range 60 * 4 {
+			if err := c.Run(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+
+			time.Sleep(6 * time.Hour)
+		}
+
+		if got := mail.sent["owner-of-p1@example.com"]; got != 4 {
+			t.Errorf("mailed %d times over sixty days, want 4", got)
+		}
+	})
+}
+
+// A digest that did not leave is owed until it does.
+func TestADigestThatFailedIsSentOnTheNextRun(t *testing.T) {
+	mail := &fakeMail{err: errors.New("no route")}
+	c := checker([]*smodel.SigningKey{key("p1", "billing@one.example", 3*24*time.Hour)}, mail)
+	if err := c.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	mail.err = nil
+	for range 2 {
+		if err := c.Run(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := mail.sent["owner-of-p1@example.com"]; got != 1 {
+		t.Errorf("mailed %d times once the mail worked, want 1", got)
 	}
 }
 

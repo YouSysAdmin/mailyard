@@ -20,8 +20,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
-	"sync"
 	"time"
 
 	nmodel "github.com/yousysadmin/mailyard/internal/models/notification"
@@ -63,10 +63,34 @@ type Checker struct {
 	Notify     Notifier
 	Log        *slog.Logger
 
-	// lastMailed collapses the daily mail per project. In-process, so
-	// one a day per node, the same trade certexpiry and alertmail make.
-	mu         sync.Mutex
-	lastMailed map[string]time.Time
+	// mailed is the stage each key was last mailed at. In-process, so
+	// each stage is one mail per node, the same trade certexpiry and
+	// alertmail make.
+	mailed map[string]int
+}
+
+// lastDay is the last mail before a key runs out.
+const lastDay = 24 * time.Hour
+
+// stage says how far along to expiry a key is: 1 inside Window, 2
+// inside Critical, 3 inside lastDay, 4 once it has expired.
+func stage(left time.Duration) int {
+	switch {
+	case left <= 0:
+		return 4
+	case left <= lastDay:
+		return 3
+	case left <= Critical:
+		return 2
+	default:
+		return 1
+	}
+}
+
+// mailKey names one key of one sender. The expiry is in it, so a
+// renewed key starts over.
+func mailKey(k *smodel.SigningKey) string {
+	return strings.Join([]string{k.ProjectID, k.SenderEmail, k.Kind, k.NotAfter.UTC().Format(time.RFC3339)}, "\x00")
 }
 
 // Run reports every key expiring inside the window, one digest per
@@ -99,6 +123,14 @@ func (c *Checker) Run(ctx context.Context) error {
 
 		byProject[k.ProjectID] = append(byProject[k.ProjectID], k)
 	}
+
+	// A key that left the list was renewed or removed.
+	listed := map[string]bool{}
+	for _, k := range rows {
+		listed[mailKey(k)] = true
+	}
+
+	maps.DeleteFunc(c.mailed, func(k string, _ int) bool { return !listed[k] })
 
 	for projectID, keys := range byProject {
 		c.notify(ctx, projectID, keys)
@@ -140,14 +172,21 @@ func (c *Checker) notify(ctx context.Context, projectID string, keys []*smodel.S
 	})
 }
 
-// mail sends one digest a day to a project while anything of its is
-// inside the window.
+// mail sends a project the digest of its expiring keys when one of them
+// has reached a stage it was not yet mailed at. Not every day of the
+// month the window covers: a mail that repeats is a mail nobody reads,
+// and the console says it daily.
 func (c *Checker) mail(ctx context.Context, projectID string, keys []*smodel.SigningKey) {
 	if c.Mail == nil || !c.Mail.Enabled() || c.Recipients == nil {
 		return
 	}
 
-	if !c.claim(projectID) {
+	due := false
+	for _, k := range keys {
+		due = due || stage(time.Until(*k.NotAfter)) > c.mailed[mailKey(k)]
+	}
+
+	if !due {
 		return
 	}
 
@@ -158,24 +197,19 @@ func (c *Checker) mail(ctx context.Context, projectID string, keys []*smodel.Sig
 
 	subject, html, text := digest(keys)
 	if err := c.Mail.Send(ctx, to, subject, html, text); err != nil {
+		// Not recorded as mailed, so the next run tries again.
 		c.log().Error("signing keys: could not mail the expiry digest", "project_id", projectID, "err", err)
-	}
-}
 
-func (c *Checker) claim(projectID string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.lastMailed == nil {
-		c.lastMailed = map[string]time.Time{}
+		return
 	}
 
-	if time.Since(c.lastMailed[projectID]) < 24*time.Hour {
-		return false
+	if c.mailed == nil {
+		c.mailed = map[string]int{}
 	}
 
-	c.lastMailed[projectID] = time.Now()
-
-	return true
+	for _, k := range keys {
+		c.mailed[mailKey(k)] = stage(time.Until(*k.NotAfter))
+	}
 }
 
 // digest renders the message. Short: it exists to get somebody to
