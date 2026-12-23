@@ -4,6 +4,7 @@ package queue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/yousysadmin/mailyard/internal/core/safego"
+	"github.com/yousysadmin/mailyard/internal/core/safetext"
 	emailmodel "github.com/yousysadmin/mailyard/internal/models/email"
 )
 
@@ -353,7 +355,15 @@ func (w *Worker) deliverOne(ctx context.Context, job *emailmodel.Email) {
 	defer cancel()
 	defer context.AfterFunc(w.abortCtx, cancel)()
 
-	w.finish(ctx, job, w.process(attempt, job))
+	out := w.process(attempt, job)
+
+	// Until the claim runs out: past that the recovery sweep owns the row.
+	until := time.Now()
+	if job.ClaimedAt != nil {
+		until = job.ClaimedAt.Add(w.cfg.ClaimTimeout)
+	}
+
+	w.finish(ctx, job, out, until)
 }
 
 // process runs the delivery leg, turning a panic into a permanent
@@ -380,13 +390,22 @@ func (w *Worker) process(ctx context.Context, job *emailmodel.Email) (out Outcom
 // the same finish, from outside the loop. The caller holds the row the
 // deliverer reported on.
 func (w *Worker) Complete(ctx context.Context, job *emailmodel.Email, out Outcome) {
-	w.finish(ctx, job, out)
+	w.finish(ctx, job, out, time.Now().Add(completeWindow))
 }
 
-func (w *Worker) finish(ctx context.Context, job *emailmodel.Email, out Outcome) {
+// completeWindow is how long Complete goes on trying to write. Short,
+// because a request is waiting for it.
+const completeWindow = 15 * time.Second
+
+// finish writes the outcome, trying until the given time, and runs the
+// hooks once it is written.
+func (w *Worker) finish(ctx context.Context, job *emailmodel.Email, out Outcome, until time.Time) {
+	// The error is usually a remote server's own words, in whatever
+	// encoding it chose. A column that refuses one byte of it refuses the
+	// outcome, and the message is then sent again every claim timeout.
 	errMsg := ""
 	if out.Err != nil {
-		errMsg = out.Err.Error()
+		errMsg = safetext.RemoteText(out.Err.Error())
 	}
 
 	switch out.Kind {
@@ -398,8 +417,10 @@ func (w *Worker) finish(ctx context.Context, job *emailmodel.Email, out Outcome)
 		now := time.Now().UTC()
 		// errMsg is empty unless some recipients were refused, and then
 		// it is what the log shows beside the sent status.
-		ok, err := w.src.Finalize(ctx, job.ID, job.CreatedAt, job.ClaimedAt, emailmodel.StatusSent, errMsg, out.ServerID, &now)
-		if !w.write(job, "finalize sent", ok, err) {
+		ok := w.write(ctx, job, "finalize sent", until, func() (bool, error) {
+			return w.src.Finalize(ctx, job.ID, job.CreatedAt, job.ClaimedAt, emailmodel.StatusSent, errMsg, out.ServerID, &now)
+		})
+		if !ok {
 			return
 		}
 
@@ -414,8 +435,10 @@ func (w *Worker) finish(ctx context.Context, job *emailmodel.Email, out Outcome)
 		}
 
 		if job.Attempts >= maxi {
-			ok, err := w.src.Finalize(ctx, job.ID, job.CreatedAt, job.ClaimedAt, emailmodel.StatusFailed, errMsg, "", nil)
-			if !w.write(job, "finalize failed", ok, err) {
+			ok := w.write(ctx, job, "finalize failed", until, func() (bool, error) {
+				return w.src.Finalize(ctx, job.ID, job.CreatedAt, job.ClaimedAt, emailmodel.StatusFailed, errMsg, "", nil)
+			})
+			if !ok {
 				return
 			}
 
@@ -426,22 +449,28 @@ func (w *Worker) finish(ctx context.Context, job *emailmodel.Email, out Outcome)
 		}
 
 		next := time.Now().UTC().Add(w.backoff(job.Attempts))
-		ok, err := w.src.Requeue(ctx, job.ID, job.CreatedAt, job.ClaimedAt, next, errMsg)
-		if !w.write(job, "requeue", ok, err) {
+		ok := w.write(ctx, job, "requeue", until, func() (bool, error) {
+			return w.src.Requeue(ctx, job.ID, job.CreatedAt, job.ClaimedAt, next, errMsg)
+		})
+		if !ok {
 			return
 		}
 
 		w.log.Info("queue: retry scheduled", "email_id", job.ID, "attempts", job.Attempts, "next_attempt_at", next, "err", errMsg)
 	case KindSuppressed:
-		ok, err := w.src.Finalize(ctx, job.ID, job.CreatedAt, job.ClaimedAt, emailmodel.StatusSuppressed, errMsg, "", nil)
-		if !w.write(job, "finalize suppressed", ok, err) {
+		ok := w.write(ctx, job, "finalize suppressed", until, func() (bool, error) {
+			return w.src.Finalize(ctx, job.ID, job.CreatedAt, job.ClaimedAt, emailmodel.StatusSuppressed, errMsg, "", nil)
+		})
+		if !ok {
 			return
 		}
 
 		w.notify(job, emailmodel.StatusSuppressed, errMsg)
 	default: // KindFail, and a zero Outcome
-		ok, err := w.src.Finalize(ctx, job.ID, job.CreatedAt, job.ClaimedAt, emailmodel.StatusFailed, errMsg, "", nil)
-		if !w.write(job, "finalize failed", ok, err) {
+		ok := w.write(ctx, job, "finalize failed", until, func() (bool, error) {
+			return w.src.Finalize(ctx, job.ID, job.CreatedAt, job.ClaimedAt, emailmodel.StatusFailed, errMsg, "", nil)
+		})
+		if !ok {
 			return
 		}
 
@@ -450,24 +479,79 @@ func (w *Worker) finish(ctx context.Context, job *emailmodel.Email, out Outcome)
 	}
 }
 
-// write reports one outcome write. A write that matched nothing means
-// the recovery sweep took the claim back mid-attempt: the outcome is
-// dropped and logged, since the attempt outran worker.claim_timeout.
-func (w *Worker) write(job *emailmodel.Email, what string, ok bool, err error) bool {
-	if err != nil {
-		w.log.Error("queue: "+what, "email_id", job.ID, "err", err)
+// write runs one outcome write and reports whether it landed.
+//
+// An error is retried until the given time. The message may be with the
+// recipient already, and a row left in processing is taken back by the
+// recovery sweep and sent again, so a database that blinked must not
+// cost the outcome. Repeating is safe because the write is fenced on the
+// claim. A shutdown gets one last try.
+//
+// A write that matched nothing means the sweep took the claim back
+// mid-attempt: the outcome is dropped and logged, since the attempt
+// outran worker.claim_timeout.
+func (w *Worker) write(ctx context.Context, job *emailmodel.Email, what string, until time.Time, run func() (bool, error)) bool {
+	delay := writeRetryMin
+	failed, last := false, false
+	for {
+		ok, err := run()
+		if err == nil {
+			if !ok {
+				w.log.Warn("queue: claim was taken back before the outcome was written, outcome dropped",
+					"email_id", job.ID, "project_id", job.ProjectID, "outcome", what, "after_errors", failed)
+			}
 
+			return ok
+		}
+
+		if last || ctx.Err() != nil || refusedStatement(err) || time.Now().Add(delay).After(until) {
+			w.log.Error("queue: "+what, "email_id", job.ID, "err", err)
+
+			return false
+		}
+
+		if !failed {
+			w.log.Warn("queue: could not write an outcome, will retry",
+				"email_id", job.ID, "outcome", what, "err", err)
+		}
+
+		failed = true
+		select {
+		case <-time.After(delay):
+		case <-w.abortCtx.Done():
+			last = true
+		}
+
+		delay = min(2*delay, writeRetryMax)
+	}
+}
+
+// writeRetryMin and writeRetryMax pace the retries of an outcome write.
+const (
+	writeRetryMin = 100 * time.Millisecond
+	writeRetryMax = 5 * time.Second
+)
+
+// refusedStatement reports a database refusal of the statement itself,
+// which repeating it cannot change: SQLSTATE classes 22 (bad data), 23
+// (constraint) and 42 (no such column, no permission).
+func refusedStatement(err error) bool {
+	type sqlStater interface {
+		error
+		SQLState() string
+	}
+
+	se, ok := errors.AsType[sqlStater](err)
+	if !ok || len(se.SQLState()) < 2 {
 		return false
 	}
 
-	if !ok {
-		w.log.Warn("queue: claim was taken back before the outcome was written, outcome dropped",
-			"email_id", job.ID, "project_id", job.ProjectID, "outcome", what)
-
-		return false
+	switch se.SQLState()[:2] {
+	case "22", "23", "42":
+		return true
 	}
 
-	return true
+	return false
 }
 
 func (w *Worker) notify(job *emailmodel.Email, status, errMsg string) {
