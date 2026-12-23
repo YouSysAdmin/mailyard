@@ -92,6 +92,16 @@ module Mailyard
       http.open_timeout = @timeout
       res = http.request(req)
 
+      # Net::HTTP hands a redirect back rather than following it, and this
+      # API never answers one: something in front of the server did, a
+      # proxy or an http:// base URL being bounced to https://. Read as
+      # success, a send that reached nobody returned nil.
+      if res.is_a?(Net::HTTPRedirection)
+        raise Error.new(res.code.to_i,
+                        "refusing to follow a redirect to #{res["location"]}" \
+                        " - set base_url to the API's real address")
+      end
+
       # A raw route still has to report an error, and an error is JSON -
       # so the raw shortcut applies to SUCCESS only.
       return res.body.to_s if raw && res.code.to_i < 400
@@ -117,13 +127,17 @@ module Mailyard
     # loop over and no total to read.
     #
     #   client.paginate(:list_emails, key: "emails") { |email| ... }
-    def paginate(method, key:, **query)
-      return enum_for(:paginate, method, key: key, **query) unless block_given?
+    #
+    # Path parameters are positional, as they are to the method itself:
+    #
+    #   client.paginate(:list_webhook_deliveries, id, key: "deliveries") { |d| ... }
+    def paginate(method, *args, key:, **query)
+      return enum_for(:paginate, method, *args, key: key, **query) unless block_given?
 
       cursor = nil
       loop do
         q = cursor ? query.merge(cursor: cursor) : query
-        page = @api.public_send(method, **q)
+        page = @api.public_send(method, *args, **q)
         (page[key] || []).each { |row| yield row }
         cursor = page["next_cursor"]
         break if cursor.nil? || cursor.empty?

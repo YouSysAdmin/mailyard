@@ -57,7 +57,23 @@ func New(baseURL, apiKey string, opts ...ClientOption) *Client {
 		o(c)
 	}
 
+	c.http = noRedirects(c.http)
+
 	return c
+}
+
+// noRedirects is h refusing to follow a redirect. This API never answers
+// one, so a 3xx comes from something in front of it - a proxy, or an
+// http:// base URL being bounced to https://. net/http turns the POST
+// behind a 301 or 302 into a GET, so a send became a read of the list and
+// was reported as sent.
+//
+// A copy, because the client may be the caller's own.
+func noRedirects(h *http.Client) *http.Client {
+	out := *h
+	out.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+	return &out
 }
 
 // ClientOption configures a Client at construction.
@@ -228,6 +244,14 @@ func send(ctx context.Context, c *Client, method, path string, body any, opts []
 	raw, err := io.ReadAll(res.Body)
 	if err != nil {
 		return nil, fmt.Errorf("mailyard: reading the response: %w", err)
+	}
+
+	if res.StatusCode >= 300 && res.StatusCode < 400 {
+		return nil, &Error{
+			Status: res.StatusCode,
+			Message: "refusing to follow a redirect to " + res.Header.Get("Location") +
+				" - set the base URL to the API's real address",
+		}
 	}
 
 	if res.StatusCode >= 400 {

@@ -27,9 +27,8 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 
     urllib's default handler copies every request header onto the
     redirect target, Authorization included - so a 302 to another host
-    handed `Bearer myk_...` to whoever answered it. The Go client strips
-    the header across hosts and Ruby's Net::HTTP does not follow
-    redirects at all, so this was the one client that leaked.
+    handed `Bearer myk_...` to whoever answered it. The Go and Ruby
+    clients refuse a redirect too.
 
     Refusing rather than re-signing, because this API does not redirect:
     every /api/v1 route answers directly. A 3xx here means something is

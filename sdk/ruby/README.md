@@ -55,6 +55,12 @@ client.paginate(:list_emails, key: "emails", status: "failed") do |email|
 end
 ```
 
+A list under another resource takes its id first:
+
+```ruby
+client.paginate(:list_webhook_deliveries, webhook_id, key: "deliveries") { |d| puts d["id"] }
+```
+
 ## Field names
 
 Bodies and results are the API's own JSON, so field names come from the OpenAPI
