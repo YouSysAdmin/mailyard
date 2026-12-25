@@ -14,7 +14,7 @@ func APIDocs() []apidoc.Route {
 			Path:        "/subscriber-lists/subscribe",
 			Permission:  "subscribers:write",
 			Summary:     "Add an address to a static list",
-			Description: "Creates the subscriber when the address is new. Subscribing twice is not an error - it is idempotent. Dynamic lists have no explicit membership and are refused.",
+			Description: "Creates the subscriber when the address is new. Subscribing twice is not an error - it is idempotent. `custom_fields` holds at most 50 keys and 16 KiB of JSON. Dynamic lists have no explicit membership and are refused.",
 			Request:     subscribeInput{},
 			Responses: []apidoc.Response{
 				apidoc.Created("The subscriber and the list it joined.", SubscribeResponse{}),

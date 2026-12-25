@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 
 	msgdkim "github.com/emersion/go-msgauth/dkim"
@@ -74,7 +75,9 @@ const keyBits = 2048
 //
 // Listing a header that is absent is allowed and is the recommended
 // defence against an attacker ADDING one downstream, so this stays a
-// fixed list rather than being narrowed per message.
+// fixed list rather than being narrowed per message. One listing covers
+// one instance, so the signature names every header twice (headerKeys):
+// the second listing is what a prepended From or Subject breaks.
 var signedHeaders = []string{
 	"From", "To", "Cc", "Subject", "Date", "Message-ID",
 	"MIME-Version", "Content-Type", "Content-Transfer-Encoding",
@@ -84,6 +87,10 @@ var signedHeaders = []string{
 	// transit and having a bounce filed against a message they picked.
 	"X-Mailyard-Email-Id",
 }
+
+// headerKeys is the h= list: signedHeaders twice, once for the instance
+// the message has and once for the one it must not gain.
+var headerKeys = slices.Concat(signedHeaders, signedHeaders)
 
 // GenerateKey mints a keypair for one domain. The private key comes
 // back as PKCS#8 PEM for the caller to encrypt and store, the public
@@ -190,7 +197,7 @@ func (s *Signer) Sign(raw []byte) ([]byte, error) {
 		Hash:                   crypto.SHA256,
 		HeaderCanonicalization: msgdkim.CanonicalizationRelaxed,
 		BodyCanonicalization:   msgdkim.CanonicalizationRelaxed,
-		HeaderKeys:             signedHeaders,
+		HeaderKeys:             headerKeys,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("dkim: sign: %w", err)

@@ -11,8 +11,10 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/yousysadmin/mailyard/internal/core/ids"
+	"github.com/yousysadmin/mailyard/internal/core/keyset"
 
 	"github.com/yousysadmin/mailyard/internal/database"
 	submodel "github.com/yousysadmin/mailyard/internal/models/subscriber"
@@ -30,9 +32,11 @@ func NewStore(db *sql.DB) *Store {
 	return &Store{Base: database.NewBase(db)}
 }
 
+const subColumns = `id, project_id, email, name, status, custom_fields, timezone, language,
+       subscribed_at, unsubscribed_at, created_at, updated_at`
+
 const subSelect = `
-SELECT id, project_id, email, name, status, custom_fields, timezone, language,
-       subscribed_at, unsubscribed_at, created_at, updated_at
+SELECT ` + subColumns + `
 FROM subscribers`
 
 // Get returns one subscriber within projID, or nil when there is no
@@ -177,11 +181,37 @@ func (s *Store) Each(ctx context.Context, projID string, fn func(*submodel.Subsc
 	return rows.Err()
 }
 
-// ListPage pages through every subscriber of the project in stable
-// order.
-func (s *Store) ListPage(ctx context.Context, projID string, limit, offset int) ([]*submodel.Subscriber, error) {
-	rows, err := s.Query(ctx, subSelect+` WHERE project_id = ? ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?`,
-		projID, limit, offset)
+// ListAfter returns the subscribers of projID past cur, oldest first,
+// at most limit of them.
+//
+// The page ends early once the custom fields before a row reach
+// maxBytes. Those are the one column whose size the project decides,
+// and Postgres knows it without reading the text. The first row is
+// always answered, so only an empty page is the end.
+func (s *Store) ListAfter(ctx context.Context, projID string, cur keyset.Cursor, limit, maxBytes int) ([]*submodel.Subscriber, error) {
+	afterID := cur.ID
+	if cur.IsZero() {
+		afterID = uuid.Nil().String()
+	}
+
+	rows, err := s.Query(ctx, `
+        SELECT id, project_id, email, name, status, custom_fields, timezone, language,
+               subscribed_at, unsubscribed_at, created_at, updated_at
+        FROM (
+            SELECT page.*,
+                   SUM(octet_length(custom_fields)) OVER (ORDER BY created_at ASC, id ASC)
+                       - octet_length(custom_fields) AS before
+            FROM (
+                SELECT id, project_id, email, name, status, custom_fields, timezone, language,
+                       subscribed_at, unsubscribed_at, created_at, updated_at
+                FROM subscribers
+                WHERE project_id = ? AND (created_at, id) > (?, ?::uuid)
+                ORDER BY created_at ASC, id ASC
+                LIMIT ?
+            ) page
+        ) sized
+        WHERE before < ?
+        ORDER BY created_at ASC, id ASC`, projID, cur.CreatedAt, afterID, limit, maxBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -199,9 +229,9 @@ func (s *Store) Count(ctx context.Context, projID string) (int, error) {
 	return n, err
 }
 
-// Put upserts by id (callers resolve existing rows by email first, so
-// imports stay idempotent and list memberships stable). The
-// (project, email) unique index still rejects duplicate addresses.
+// Put inserts a new subscriber. An existing one is changed through
+// UpdateProfile and SetStatus. The (project, email) unique index rejects
+// a duplicate address.
 func (s *Store) Put(ctx context.Context, sub *submodel.Subscriber) error {
 	if sub.ID == "" {
 		sub.ID = ids.New()
@@ -225,16 +255,6 @@ func (s *Store) Put(ctx context.Context, sub *submodel.Subscriber) error {
             id, project_id, email, name, status, custom_fields, timezone, language,
             subscribed_at, unsubscribed_at, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-            email           = excluded.email,
-            name            = excluded.name,
-            status          = excluded.status,
-            custom_fields   = excluded.custom_fields,
-            timezone        = excluded.timezone,
-            language        = excluded.language,
-            subscribed_at   = excluded.subscribed_at,
-            unsubscribed_at = excluded.unsubscribed_at,
-            updated_at      = excluded.updated_at
     `,
 		sub.ID, sub.ProjectID, sub.Email, sub.Name, sub.Status,
 		database.MustJSON(sub.CustomFields), sub.Timezone, sub.Language,
@@ -245,33 +265,56 @@ func (s *Store) Put(ctx context.Context, sub *submodel.Subscriber) error {
 	return err
 }
 
+// UpdateProfile writes who the subscriber is and never whether they may
+// be mailed: the caller read the row earlier, and a one-click committed
+// since then would be undone by writing the status back. Returns the
+// row as it now stands, nil when it is gone.
+func (s *Store) UpdateProfile(ctx context.Context, sub *submodel.Subscriber) (*submodel.Subscriber, error) {
+	row := s.QueryRow(ctx, `
+        UPDATE subscribers
+        SET email = ?, name = ?, custom_fields = ?, timezone = ?, language = ?, updated_at = ?
+        WHERE project_id = ? AND id = ?
+        RETURNING `+subColumns,
+		normalizeEmail(sub.Email), sub.Name, database.MustJSON(sub.CustomFields), sub.Timezone, sub.Language,
+		time.Now().UTC(), sub.ProjectID, sub.ID)
+	out, err := scanSubscriber(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+
+	return out, err
+}
+
+// SetStatus moves the subscriber to a status somebody asked for, with
+// the dates that go with it. Returns the row as it now stands, nil when
+// it is gone.
+func (s *Store) SetStatus(ctx context.Context, projID, id, status string) (*submodel.Subscriber, error) {
+	now := time.Now().UTC()
+	row := s.QueryRow(ctx, `
+        UPDATE subscribers
+        SET status = ?,
+            subscribed_at = CASE WHEN ?::text = 'subscribed' THEN COALESCE(subscribed_at, created_at) ELSE subscribed_at END,
+            unsubscribed_at = CASE ?::text
+                WHEN 'unsubscribed' THEN ?::timestamptz
+                WHEN 'subscribed' THEN NULL
+                ELSE unsubscribed_at END,
+            updated_at = ?
+        WHERE project_id = ? AND id = ?
+        RETURNING `+subColumns,
+		status, status, status, now, now, projID, id)
+	out, err := scanSubscriber(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+
+	return out, err
+}
+
 // Delete removes one subscriber from projID.
 func (s *Store) Delete(ctx context.Context, projID, id string) error {
 	_, err := s.Exec(ctx, `DELETE FROM subscribers WHERE project_id = ? AND id = ?`, projID, id)
 
 	return err
-}
-
-// SetStatusByEmail flips the lifecycle status (unsubscribe, bounce
-// feedback). Returns false when the subscriber does not exist.
-func (s *Store) SetStatusByEmail(ctx context.Context, projID, email, status string) (bool, error) {
-	now := time.Now().UTC()
-	var unsubAt any
-	if status == submodel.StatusUnsubscribed {
-		unsubAt = now
-	}
-
-	res, err := s.Exec(ctx, `
-        UPDATE subscribers SET status = ?, unsubscribed_at = ?, updated_at = ?
-        WHERE project_id = ? AND email = ?
-    `, status, unsubAt, now, projID, normalizeEmail(email))
-	if err != nil {
-		return false, err
-	}
-
-	n, err := res.RowsAffected()
-
-	return n > 0, err
 }
 
 func scanSubscriber(r interface{ Scan(...any) error }) (*submodel.Subscriber, error) {

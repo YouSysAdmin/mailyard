@@ -195,11 +195,44 @@ func (s *Store) Put(ctx context.Context, c *cmodel.Campaign) error {
 	return err
 }
 
-// Delete removes one campaign from projID.
-func (s *Store) Delete(ctx context.Context, projID, id string) error {
-	_, err := s.Exec(ctx, `DELETE FROM campaigns WHERE project_id = ? AND id = ?`, projID, id)
+// Delete removes a draft or cancelled campaign none of whose messages
+// was sent or may still be, and reports whether it did. Messages go with
+// the campaign, and the unsubscribe link in a delivered one names its
+// row. A pending message counts, because a runner may be claiming it.
+//
+// The campaign is locked in a statement of its own, so the DELETE reads
+// the messages as they are once anybody holding the campaign is done: a
+// fan-out writing them, or a retry putting a failed one back to queued.
+func (s *Store) Delete(ctx context.Context, projID, id string) (bool, error) {
+	tx, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
 
-	return err
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		s.Q(`SELECT 1 FROM campaigns WHERE project_id = ? AND id = ? FOR UPDATE`), projID, id); err != nil {
+		return false, err
+	}
+
+	res, err := tx.ExecContext(ctx, s.Q(`
+        DELETE FROM campaigns c
+        WHERE c.project_id = ? AND c.id = ? AND c.status IN ('draft', 'cancelled')
+          AND NOT EXISTS (
+              SELECT 1 FROM campaign_messages m
+              WHERE m.campaign_id = c.id AND m.status IN ('pending', 'queued', 'sent')
+          )`), projID, id)
+	if err != nil {
+		return false, err
+	}
+
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+
+	return n > 0, tx.Commit()
 }
 
 // Launch is Send's one guarded statement: it stamps the launch
@@ -464,7 +497,7 @@ func (s *Store) HasMessages(ctx context.Context, campaignID string) (bool, error
 }
 
 const messageSelect = `
-SELECT id, campaign_id, subscriber_id, email_id, status, error_message, variant,
+SELECT id, campaign_id, subscriber_id, email_id, recipient, status, error_message, variant,
        deliver_at, sent_at, opened_at, clicked_at, unsubscribed_at, created_at, attempts
 FROM campaign_messages`
 
@@ -517,14 +550,15 @@ func (s *Store) NextDeliverAt(ctx context.Context, campaignID string) (*time.Tim
 }
 
 // QueueMessage claims a pending message for the email about to be sent
-// for it. Fenced on pending, so of two runners holding the same batch
-// one sends, and a cancel that skipped the message meanwhile is not
-// overwritten. Reports whether it did.
-func (s *Store) QueueMessage(ctx context.Context, id, emailID string) (bool, error) {
+// for it, and keeps the address it goes to. Fenced on pending, so of two
+// runners holding the same batch one sends, and a cancel that skipped
+// the message meanwhile is not overwritten. Reports whether it did.
+func (s *Store) QueueMessage(ctx context.Context, id, emailID, recipient string) (bool, error) {
 	res, err := s.Exec(ctx, `
-        UPDATE campaign_messages SET status = ?, error_message = '', email_id = ?, attempts = attempts + 1
+        UPDATE campaign_messages
+        SET status = ?, error_message = '', email_id = ?, recipient = ?, attempts = attempts + 1
         WHERE id = ? AND status = ?
-    `, cmodel.MsgQueued, emailID, id, cmodel.MsgPending)
+    `, cmodel.MsgQueued, emailID, recipient, id, cmodel.MsgPending)
 	if err != nil {
 		return false, err
 	}
@@ -566,6 +600,7 @@ func (s *Store) ReleaseMessage(ctx context.Context, projID, id, emailID string) 
                 SELECT 1 FROM campaigns c WHERE c.id = m.campaign_id AND c.project_id = ? AND c.status = 'cancelled'
             ) THEN 'skipped' ELSE 'pending' END,
             email_id = NULL,
+            recipient = '',
             attempts = GREATEST(m.attempts - 1, 0)
         WHERE m.id = ? AND m.email_id = ? AND m.status = 'queued'
     `, projID, id, emailID)
@@ -606,7 +641,8 @@ func (s *Store) RecoverUnsent(ctx context.Context, projID, campaignID string, si
             status        = CASE WHEN m.email_id >= ?::uuid AND m.attempts < ? THEN 'pending' ELSE 'failed' END,
             error_message = CASE WHEN m.email_id >= ?::uuid AND m.attempts < ? THEN ''
                 ELSE COALESCE(NULLIF(m.error_message, ''), 'the message was never handed to the mail queue') END,
-            email_id      = NULL
+            email_id      = NULL,
+            recipient     = ''
         WHERE m.campaign_id = ? AND m.status = 'queued' AND m.email_id < ?::uuid
           AND NOT EXISTS (
               SELECT 1 FROM emails e
@@ -848,7 +884,7 @@ func scanCampaign(r interface{ Scan(...any) error }) (*cmodel.Campaign, error) {
 func scanMessage(r interface{ Scan(...any) error }) (*cmodel.Message, error) {
 	var m cmodel.Message
 	var deliverAt, sentAt, openedAt, clickedAt, unsubscribedAt sql.NullTime
-	if err := r.Scan(&m.ID, &m.CampaignID, &m.SubscriberID, database.Str(&m.EmailID), &m.Status,
+	if err := r.Scan(&m.ID, &m.CampaignID, &m.SubscriberID, database.Str(&m.EmailID), &m.Recipient, &m.Status,
 		&m.ErrorMessage, &m.Variant, &deliverAt, &sentAt, &openedAt, &clickedAt, &unsubscribedAt, &m.CreatedAt, &m.Attempts); err != nil {
 		return nil, err
 	}
@@ -1203,6 +1239,36 @@ func (s *Store) InsertTrackingEvent(ctx context.Context, ev *cmodel.TrackingEven
 		database.NullStr(ev.TrackedLinkID), ev.IP, ev.UserAgent, ev.CreatedAt)
 
 	return err
+}
+
+// ForgetRecipient erases one address from the messages of the project's
+// campaigns. The rows stay, they are what the campaign counts. A queued
+// message is left alone, like every row in flight.
+func (s *Store) ForgetRecipient(ctx context.Context, projID, email string) (int64, error) {
+	res, err := s.Exec(ctx, `
+        UPDATE campaign_messages m SET recipient = ''
+        FROM campaigns c
+        WHERE c.id = m.campaign_id AND c.project_id = ? AND m.recipient = ? AND m.status <> 'queued'
+    `, projID, strings.ToLower(strings.TrimSpace(email)))
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+// ForgetAllRecipients is ForgetRecipient for every address.
+func (s *Store) ForgetAllRecipients(ctx context.Context, projID string) (int64, error) {
+	res, err := s.Exec(ctx, `
+        UPDATE campaign_messages m SET recipient = ''
+        FROM campaigns c
+        WHERE c.id = m.campaign_id AND c.project_id = ? AND m.recipient <> '' AND m.status <> 'queued'
+    `, projID)
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
 }
 
 // EngagementStats returns unique opened and clicked message counts.

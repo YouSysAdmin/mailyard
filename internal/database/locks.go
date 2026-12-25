@@ -16,24 +16,29 @@ const lockRetry = 20 * time.Millisecond
 // session advisory locks on a connection of their own.
 //
 // A session lock lives on one connection, so this takes a dedicated
-// connection from the pool where every store issues statements through
-// whichever one Base hands it. Base is embedded for Q alone.
+// connection where every store issues statements through whichever one
+// Base hands it. Base is embedded for Q alone.
+//
+// The pool must be ONE NOBODY ELSE USES. A holder goes on to read and
+// write through the stores, so on a shared pool enough holders take
+// every connection and each waits for one more, with every other
+// request of the node behind them. Holding a connection of one pool
+// while asking another cannot do that.
 type Locks struct {
 	Base
 	pool *sql.DB
 }
 
-// NewLocks builds the lock service over the primary.
+// NewLocks builds the lock service over a handle to the primary that
+// serves nothing but locks.
 func NewLocks(db *sql.DB) *Locks { return &Locks{Base: NewBase(db), pool: db} }
 
 // Hold waits for the lock named by scope and key and returns the
 // function that releases it.
 //
 // A waiter TRIES and gives its connection back between attempts rather
-// than blocking on one. Blocked waiters would each pin a pooled
-// connection while the holder needs one more to do the work it holds
-// the lock for, and a pool full of waiters is a deadlock until the
-// request times out.
+// than blocking on one, so a queue for one name does not keep holders
+// of other names out of the pool.
 func (l *Locks) Hold(ctx context.Context, scope, key string) (func(), error) {
 	for {
 		conn, err := l.pool.Conn(ctx)

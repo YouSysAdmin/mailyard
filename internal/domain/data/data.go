@@ -22,12 +22,10 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/yousysadmin/mailyard/internal/core/env"
-	"github.com/yousysadmin/mailyard/internal/core/keyset"
+	"github.com/yousysadmin/mailyard/internal/core/exportgate"
 	"github.com/yousysadmin/mailyard/internal/core/response"
-	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/core/validation"
 	"github.com/yousysadmin/mailyard/internal/domain"
-	supmodel "github.com/yousysadmin/mailyard/internal/models/suppression"
 	"github.com/yousysadmin/mailyard/pkg"
 )
 
@@ -88,179 +86,66 @@ type Export struct {
 	Domains          []any `json:"domains"`
 	Senders          []any `json:"senders"`
 
-	// Truncated names the sections that hit their ceiling, empty when
-	// nothing did.
-	//
-	// It was MISSING, while the comment on exportSuppressionCap said the
-	// export "SAYS SO instead of ending quietly" - so a project with more
-	// than exportSuppressionCap blocked addresses got a short file and no
-	// indication anywhere, which is the one truncation in this document
-	// that would matter to somebody. Contacts and subscribers are capped
-	// the same way, for the same reason - see exportRowCap. Every other
-	// section is bounded by what a person made.
+	// Truncated names the sections that hit exportRowCap, empty when
+	// nothing did. An export that ended early without saying so is the
+	// one that would matter to somebody.
 	Truncated []string `json:"truncated"`
 }
 
-// ExportData collects a project snapshot.
+// exportDeadline bounds the reading and the writing of one export
+// together. It sits at the server's write timeout, which cuts the
+// answer at about the same moment.
+const exportDeadline = 2 * time.Minute
+
+// ExportData streams a project snapshot.
+//
+// The size of a project's data is the tenant's choice, so the document
+// is never held whole: rows are read as the connection takes them, and
+// only a few exports run at a time - see sections and exportgate.
 func (h *Handler) ExportData(c fiber.Ctx) error {
 	rc := domain.GetRequestContext(c)
-	ctx := c.Context()
-	projID := rc.Project.ID
-	st := h.Runtime.Store
 
-	out := &Export{
+	release, err := h.Runtime.Exports.Enter(rc.Project.ID)
+	if err != nil {
+		return exportgate.Refuse(c, err)
+	}
+
+	// Not c.Context(): the body is read after this handler returned,
+	// which is when the request's own context ends.
+	ctx, cancel := context.WithTimeout(context.Background(), exportDeadline)
+	head := &Export{
 		MailyardVersion: pkg.Version,
 		ExportedAt:      time.Now().UTC(),
 		Project:         rc.Project,
 	}
 
-	// Each section is collected the same way, so a store error names
-	// the section that failed rather than surfacing a bare SQL error.
-	sections := []struct {
-		name    string
-		collect func() ([]any, error)
-	}{
-		{"templates", func() ([]any, error) { return boxed(st.Template.List(ctx, projID)) }},
-		{"stylesheets", func() ([]any, error) { return boxed(st.Stylesheet.List(ctx, projID)) }},
-		{"languages", func() ([]any, error) { return boxed(st.Language.List(ctx, projID)) }},
-		{"subscriber lists", func() ([]any, error) { return boxed(st.SubscriberList.List(ctx, projID)) }},
-		{"suppressions", func() ([]any, error) {
-			rows, cut, err := allSuppressions(ctx, st, projID)
-			if cut {
-				out.Truncated = append(out.Truncated, "suppressions")
-			}
-
-			return boxed(rows, err)
-		}},
-		{"unsubscribe lists", func() ([]any, error) { return boxed(st.UnsubscribeList.List(ctx, projID)) }},
-		{"webhooks", func() ([]any, error) { return boxed(st.Webhook.List(ctx, projID)) }},
-		{"smtp servers", func() ([]any, error) { return boxed(st.SMTPServer.List(ctx, projID)) }},
-		{"domains", func() ([]any, error) { return boxed(st.Domain.List(ctx, projID)) }},
-		{"senders", func() ([]any, error) { return boxed(st.Sender.List(ctx, projID)) }},
-	}
-	results := make(map[string][]any, len(sections))
-	for _, sec := range sections {
-		rows, err := sec.collect()
-		if err != nil {
-			return response.Internal(c, fmt.Errorf("export %s: %w", sec.name, err))
-		}
-
-		results[sec.name] = rows
-	}
-
-	out.Templates = results["templates"]
-	out.Stylesheets = results["stylesheets"]
-	out.Languages = results["languages"]
-	out.SubscriberLists = results["subscriber lists"]
-	out.Suppressions = results["suppressions"]
-	out.UnsubscribeLists = results["unsubscribe lists"]
-	out.Webhooks = results["webhooks"]
-	out.SMTPServers = results["smtp servers"]
-	out.Domains = results["domains"]
-	out.Senders = results["senders"]
-
-	// Contacts and subscribers are paged in the API, so they are
-	// walked here rather than pulled in one unbounded query.
-	contacts, cut, err := collectContacts(ctx, st, projID)
+	body, err := openReader(document(ctx, head, sections(h.Runtime.Store, rc.Project.ID)), func() {
+		cancel()
+		release()
+	})
 	if err != nil {
-		return response.Internal(c, fmt.Errorf("export contacts: %w", err))
+		return response.Internal(c, err)
 	}
 
-	if cut {
-		out.Truncated = append(out.Truncated, "contacts")
-	}
-
-	out.Contacts = contacts
-
-	subs, cut, err := collectSubscribers(ctx, st, projID)
-	if err != nil {
-		return response.Internal(c, fmt.Errorf("export subscribers: %w", err))
-	}
-
-	if cut {
-		out.Truncated = append(out.Truncated, "subscribers")
-	}
-
-	out.Subscribers = subs
-
+	c.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSONCharsetUTF8)
 	c.Set(fiber.HeaderContentDisposition,
 		fmt.Sprintf(`attachment; filename="mailyard-export-%s.json"`, time.Now().UTC().Format("20060102")))
 
-	return response.Success(c, ExportResponse{Export: out})
+	return c.SendStream(body)
 }
 
 // exportPageSize bounds one page while walking a paged store.
 const exportPageSize = 500
 
-// exportRowCap bounds the contacts and the subscribers sections, the
-// two that grow per recipient rather than per thing a person made.
-// Walked to the end into one in-memory slice and marshalled as one
-// document - a second full copy - a project of a few million contacts
-// is a request costing gigabytes, repeatable at the api rate limit.
-// Reported in Truncated like the suppressions are, never passed over.
+// exportRowCap bounds each section that is read by row or by page: what
+// one request may ask of the database. Hitting it is reported in
+// Truncated, never passed over. A section of exactly this many rows may
+// be reported too, which is the safe direction: a file wrongly said to
+// be complete is the failure worth avoiding.
 const exportRowCap = 50000
 
-func collectContacts(ctx context.Context, st *store.Store, projID string) ([]any, bool, error) {
-	return walkPages(func(offset int) ([]any, error) {
-		return boxed(st.Contact.List(ctx, projID, "", exportPageSize, offset))
-	})
-}
-
-func collectSubscribers(ctx context.Context, st *store.Store, projID string) ([]any, bool, error) {
-	return walkPages(func(offset int) ([]any, error) {
-		return boxed(st.Subscriber.ListPage(ctx, projID, exportPageSize, offset))
-	})
-}
-
-// walkPages pages a store to its end or to exportRowCap, and says
-// which. A short page is the end. Reaching the cap on a full page
-// reports truncation, which at an exact multiple of the page size can
-// over-report by one page - the safe direction, as allSuppressions
-// says.
-func walkPages(page func(offset int) ([]any, error)) ([]any, bool, error) {
-	var out []any
-	for offset := 0; ; offset += exportPageSize {
-		rows, err := page(offset)
-		if err != nil {
-			return nil, false, err
-		}
-
-		out = append(out, rows...)
-		if len(rows) < exportPageSize {
-			return orEmpty(out), false, nil
-		}
-
-		if len(out) >= exportRowCap {
-			return out[:exportRowCap], true, nil
-		}
-	}
-}
-
-// boxed adapts a typed slice result to []any so the sections above
-// can share one shape.
-func boxed[T any](rows []T, err error) ([]any, error) {
-	if err != nil {
-		return nil, err
-	}
-
-	out := make([]any, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, r)
-	}
-
-	return out, nil
-}
-
-func orEmpty(in []any) []any {
-	if in == nil {
-		return []any{}
-	}
-
-	return in
-}
-
-// DeleteContacts erases contact records, and the suppressions for
-// that address.
+// DeleteContacts erases contact records, the suppressions for that
+// address, and the address on the campaign messages sent to it.
 //
 // Note what this does not do: it leaves the email log alone. Removing
 // the record that a message was sent is a separate decision with
@@ -286,6 +171,10 @@ func (h *Handler) DeleteContacts(c fiber.Ctx) error {
 			return response.Internal(c, err)
 		}
 
+		if _, err := h.Runtime.Store.Campaign.ForgetAllRecipients(ctx, projID); err != nil {
+			return response.Internal(c, err)
+		}
+
 		return response.Success(c, ErasureResponse{
 			Deleted: n,
 			Message: fmt.Sprintf("Deleted %d contacts in this project.", n),
@@ -306,9 +195,15 @@ func (h *Handler) DeleteContacts(c fiber.Ctx) error {
 		return response.Internal(c, err)
 	}
 
+	// The address each campaign message went to, kept so that an old
+	// unsubscribe link finds its person.
+	if _, err := h.Runtime.Store.Campaign.ForgetRecipient(ctx, projID, email); err != nil {
+		return response.Internal(c, err)
+	}
+
 	return response.Success(c, ErasureResponse{
 		Deleted: deleted,
-		Message: fmt.Sprintf("Erased %s from contacts and the suppression list.", email),
+		Message: fmt.Sprintf("Erased %s from contacts, the suppression list and campaign messages.", email),
 	})
 }
 
@@ -340,6 +235,10 @@ func (h *Handler) DeleteEmailLogs(c fiber.Ctx) error {
 
 		n, err := h.Runtime.Store.Email.PurgeForAddress(ctx, projID, addr)
 		if err != nil {
+			return response.Internal(c, err)
+		}
+
+		if _, err := h.Runtime.Store.Campaign.ForgetRecipient(ctx, projID, addr); err != nil {
 			return response.Internal(c, err)
 		}
 
@@ -379,57 +278,4 @@ func (h *Handler) DeleteEmailLogs(c fiber.Ctx) error {
 	}
 
 	return response.Success(c, ErasureResponse{Deleted: n, Message: msg})
-}
-
-// exportSuppressionCap bounds one export.
-//
-// The suppression list is the only section here that grows per
-// message rather than per thing a person made, and it is never
-// pruned - a suppression is permanent by design. On a busy install it
-// reaches millions of rows, and an export is built in memory and sent
-// as one JSON document.
-//
-// So there is a ceiling, and hitting it is reported in the export rather
-// than passed over. Truncating this section quietly would leave somebody
-// with a data export missing everything older than a day and nothing
-// anywhere to say so.
-const exportSuppressionCap = 50000
-
-// allSuppressions pages the whole list rather than taking one page, and
-// says whether it stopped at the ceiling.
-//
-// A short page means the end of the list, which is how "there is no
-// more" is known without a COUNT. Reaching the cap on a FULL page
-// reports truncation - at an exact multiple of the page size that can
-// over-report by one page, and that is the safe direction: a file
-// wrongly said to be complete is the failure worth avoiding.
-func allSuppressions(ctx context.Context, st *store.Store, projID string) ([]*supmodel.Suppression, bool, error) {
-	// The page must fit inside the store's own backstop: listLimit in
-	// the suppression store passes 1..201 through and turns anything
-	// else into 51. It was 500 once - the store silently answered 51
-	// rows, the short-page test below read that as the end of the
-	// list, and an export carried at most 51 suppressions with
-	// Truncated empty, the exact quiet loss this walker exists to
-	// prevent.
-	const page = 200
-	out := []*supmodel.Suppression{} // we need empty slice here
-	var cur keyset.Cursor
-	for {
-		rows, err := st.Suppression.List(ctx, projID, store.SuppressionFilter{Limit: page, Cursor: cur})
-		if err != nil {
-			return nil, false, err
-		}
-
-		out = append(out, rows...)
-		if len(rows) < page {
-			return out, false, nil
-		}
-
-		if len(out) >= exportSuppressionCap {
-			return out[:exportSuppressionCap], true, nil
-		}
-
-		last := rows[len(rows)-1]
-		cur = keyset.Cursor{CreatedAt: last.CreatedAt, ID: last.ID}
-	}
 }

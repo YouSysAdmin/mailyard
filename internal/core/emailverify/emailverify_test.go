@@ -6,6 +6,7 @@ import (
 	"context"
 	"net"
 	"testing"
+	"time"
 )
 
 // fakeResolver answers from fixed maps so no test touches the network.
@@ -56,7 +57,7 @@ func TestSyntaxRejectsMalformed(t *testing.T) {
 		"user.@example.com",
 	}
 	for _, addr := range bad {
-		res := v.Check(t.Context(), addr, true)
+		res := v.Check(t.Context(), "proj-a", addr, true)
 		if res.Status != StatusInvalid {
 			t.Errorf("%q = %s, want invalid", addr, res.Status)
 		}
@@ -69,7 +70,7 @@ func TestSyntaxRejectsMalformed(t *testing.T) {
 
 func TestValidAddress(t *testing.T) {
 	r := &fakeResolver{mx: map[string][]*net.MX{"example.com": {{Host: "mx.example.com"}}}}
-	res := newVerifier(r).Check(t.Context(), "Alice@Example.com", true)
+	res := newVerifier(r).Check(t.Context(), "proj-a", "Alice@Example.com", true)
 
 	if res.Status != StatusValid || res.Score != 90 {
 		t.Errorf("status=%s score=%d, want valid/90", res.Status, res.Score)
@@ -91,7 +92,7 @@ func TestValidAddress(t *testing.T) {
 
 func TestDisposableShortCircuitsBeforeDNS(t *testing.T) {
 	r := &fakeResolver{}
-	res := newVerifier(r).Check(t.Context(), "someone@mailinator.com", true)
+	res := newVerifier(r).Check(t.Context(), "proj-a", "someone@mailinator.com", true)
 
 	if res.Status != StatusDisposable || res.Score != 10 {
 		t.Errorf("status=%s score=%d, want disposable/10", res.Status, res.Score)
@@ -106,7 +107,7 @@ func TestRoleAccountIsRiskyNotInvalid(t *testing.T) {
 	r := &fakeResolver{mx: map[string][]*net.MX{"example.com": {{Host: "mx"}}}}
 	v := newVerifier(r)
 	for _, addr := range []string{"support@example.com", "INFO@example.com", "support+tag@example.com"} {
-		res := v.Check(t.Context(), addr, true)
+		res := v.Check(t.Context(), "proj-a", addr, true)
 		if res.Status != StatusRisky || res.Score != 60 {
 			t.Errorf("%s = %s/%d, want risky/60", addr, res.Status, res.Score)
 		}
@@ -119,7 +120,7 @@ func TestRoleAccountIsRiskyNotInvalid(t *testing.T) {
 
 func TestNoMXIsInvalid(t *testing.T) {
 	r := &fakeResolver{}
-	res := newVerifier(r).Check(t.Context(), "user@nowhere.example", true)
+	res := newVerifier(r).Check(t.Context(), "proj-a", "user@nowhere.example", true)
 	if res.Status != StatusInvalid || res.Checks.MX {
 		t.Errorf("status=%s mx=%v, want invalid with no mx", res.Status, res.Checks.MX)
 	}
@@ -129,7 +130,7 @@ func TestAOnlyDomainCountsAsImplicitMX(t *testing.T) {
 	// RFC 5321: a domain with an address record but no MX still
 	// accepts mail at that host.
 	r := &fakeResolver{hosts: map[string][]string{"legacy.example": {"192.0.2.1"}}}
-	res := newVerifier(r).Check(t.Context(), "user@legacy.example", true)
+	res := newVerifier(r).Check(t.Context(), "proj-a", "user@legacy.example", true)
 	if res.Status != StatusValid || !res.Checks.MX {
 		t.Errorf("status=%s mx=%v, want valid via the A record fallback", res.Status, res.Checks.MX)
 	}
@@ -138,7 +139,7 @@ func TestAOnlyDomainCountsAsImplicitMX(t *testing.T) {
 func TestTransientDNSFailureIsUnknownNotInvalid(t *testing.T) {
 	r := &fakeResolver{fail: map[string]bool{"flaky.example": true}}
 	v := newVerifier(r)
-	res := v.Check(t.Context(), "user@flaky.example", true)
+	res := v.Check(t.Context(), "proj-a", "user@flaky.example", true)
 
 	if res.Status != StatusUnknown {
 		t.Errorf("status = %s, want unknown - a resolver failure is not evidence the address is bad", res.Status)
@@ -148,7 +149,7 @@ func TestTransientDNSFailureIsUnknownNotInvalid(t *testing.T) {
 	// for the whole TTL.
 	r.fail = nil
 	r.mx = map[string][]*net.MX{"flaky.example": {{Host: "mx"}}}
-	again := v.Check(t.Context(), "user@flaky.example", false)
+	again := v.Check(t.Context(), "proj-a", "user@flaky.example", false)
 	if again.Status != StatusValid {
 		t.Errorf("second check = %s, want valid once DNS recovered (an unknown must not be cached)", again.Status)
 	}
@@ -158,14 +159,14 @@ func TestCacheHitAvoidsSecondLookup(t *testing.T) {
 	r := &fakeResolver{mx: map[string][]*net.MX{"example.com": {{Host: "mx"}}}}
 	v := newVerifier(r)
 
-	first := v.Check(t.Context(), "user@example.com", false)
+	first := v.Check(t.Context(), "proj-a", "user@example.com", false)
 	if first.Cached {
 		t.Error("the first check cannot be a cache hit")
 	}
 
 	before := r.calls
 
-	second := v.Check(t.Context(), "user@example.com", false)
+	second := v.Check(t.Context(), "proj-a", "user@example.com", false)
 	if !second.Cached {
 		t.Error("the second check should be served from cache")
 	}
@@ -175,7 +176,7 @@ func TestCacheHitAvoidsSecondLookup(t *testing.T) {
 	}
 
 	// fresh=true must bypass it.
-	third := v.Check(t.Context(), "user@example.com", true)
+	third := v.Check(t.Context(), "proj-a", "user@example.com", true)
 	if third.Cached {
 		t.Error("fresh=true must bypass the cache")
 	}
@@ -191,7 +192,7 @@ func TestCacheHitAvoidsSecondLookup(t *testing.T) {
 func TestNullMXIsNotDeliverable(t *testing.T) {
 	for _, host := range []string{".", ""} {
 		r := &fakeResolver{mx: map[string][]*net.MX{"example.com": {{Host: host}}}}
-		res := newVerifier(r).Check(t.Context(), "alice@example.com", true)
+		res := newVerifier(r).Check(t.Context(), "proj-a", "alice@example.com", true)
 
 		if res.Checks.MX {
 			t.Errorf("host %q: MX check passed for a null MX", host)
@@ -211,7 +212,7 @@ func TestNullMXDoesNotFallBackToAddressRecords(t *testing.T) {
 		mx:    map[string][]*net.MX{"example.com": {{Host: "."}}},
 		hosts: map[string][]string{"example.com": {"192.0.2.1"}},
 	}
-	res := newVerifier(r).Check(t.Context(), "alice@example.com", true)
+	res := newVerifier(r).Check(t.Context(), "proj-a", "alice@example.com", true)
 
 	if res.Checks.MX {
 		t.Error("an A record rescued a null MX")
@@ -224,9 +225,35 @@ func TestNullMXBesideARealHostIsStillDeliverable(t *testing.T) {
 	r := &fakeResolver{mx: map[string][]*net.MX{
 		"example.com": {{Host: "."}, {Host: "mx.example.com"}},
 	}}
-	res := newVerifier(r).Check(t.Context(), "alice@example.com", true)
+	res := newVerifier(r).Check(t.Context(), "proj-a", "alice@example.com", true)
 
 	if !res.Checks.MX {
 		t.Error("a real host beside a null MX was treated as no mail server")
+	}
+}
+
+// What one project checked is not visible to another: its first question
+// is a fresh check, and a recheck elsewhere does not move its timestamp.
+// The MX answer under both is asked of DNS once.
+func TestTheCacheBelongsToTheProjectThatAsked(t *testing.T) {
+	r := &fakeResolver{mx: map[string][]*net.MX{"example.com": {{Host: "mx.example.com"}}}}
+	v := newVerifier(r)
+
+	a := v.Check(t.Context(), "proj-a", "user@example.com", false)
+	time.Sleep(2 * time.Millisecond)
+
+	b := v.Check(t.Context(), "proj-b", "user@example.com", false)
+	if b.Cached || b.CheckedAt.Equal(a.CheckedAt) {
+		t.Errorf("cached=%v checked_at=%v, project b learned of project a's check", b.Cached, b.CheckedAt)
+	}
+
+	if r.calls != 1 {
+		t.Errorf("%d MX lookups, want the answer shared", r.calls)
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	v.Check(t.Context(), "proj-a", "user@example.com", true)
+	if again := v.Check(t.Context(), "proj-b", "user@example.com", false); !again.Cached || !again.CheckedAt.Equal(b.CheckedAt) {
+		t.Errorf("cached=%v checked_at=%v, want project b's own earlier check", again.Cached, again.CheckedAt)
 	}
 }

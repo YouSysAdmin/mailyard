@@ -49,6 +49,8 @@ type ExportResponse struct {
 	Truncated bool            `json:"truncated"`
 
 	// Cap is what Truncated was measured against, so a caller that hit
-	// it can narrow the window rather than guess at the limit.
+	// it can narrow the window rather than guess at the limit. Fewer
+	// events than this with Truncated set means the size of their text
+	// ended the export first.
 	Cap int `json:"cap"`
 }

@@ -37,6 +37,10 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/iplimit"
 )
 
+// undisclosedRecipients is the empty group of RFC 5322, the To header of
+// a message whose client named nobody.
+const undisclosedRecipients = "undisclosed-recipients:;"
+
 // Sender is the slice of email.Service the submission listener needs. An interface
 // so backend tests can run without a database.
 type Sender interface {
@@ -606,11 +610,18 @@ func (s *session) Data(r io.Reader) (err error) {
 	// The envelope is who gets the message, the headers are what it
 	// says. An SMTP client's Bcc is an RCPT TO with no header naming
 	// it, so the To header is the CLIENT's, never rebuilt from the
-	// envelope - that printed every Bcc address to every recipient.
+	// envelope - that printed every Bcc address to every recipient. An
+	// empty HeaderTo asks the builder for exactly that, so a client that
+	// named nobody gets the empty group instead.
+	headerTo := parsed.ToHeader
+	if headerTo == "" {
+		headerTo = undisclosedRecipients
+	}
+
 	req := &email.SendRequest{
 		From:        headerFrom(s.from, parsed),
 		To:          s.to,
-		HeaderTo:    parsed.ToHeader,
+		HeaderTo:    headerTo,
 		Cc:          parsed.CcHeader,
 		Subject:     parsed.Subject,
 		HTML:        parsed.HTMLBody,

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/textproto"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -305,5 +306,58 @@ func TestAProjectServerGetsTheConversationDeadline(t *testing.T) {
 
 	if len(script.deadlines) != 2 || script.deadlines[0] != 2*time.Minute || script.deadlines[1] != 0 {
 		t.Fatalf("deadlines %v, want [2m0s 0s]", script.deadlines)
+	}
+}
+
+// A project never sees the shared pool's servers, so a failure to reach
+// one is stored without its address. What a server says about the
+// message is kept, and so is every failure of the project's own server.
+func TestASharedPoolFailureNamesNoServer(t *testing.T) {
+	dial := errors.New("smtp dial failed: dial tcp 10.1.2.3:2598: connect: connection refused")
+	hidden := map[string]error{
+		"dial":            dial,
+		"lookup":          errors.New("smtp dial failed: dial tcp: lookup relay7.operator-internal.test: no such host"),
+		"refused login":   refusedLogin(),
+		"dropped session": &smtpclient.SendError{Stage: "DATA", Err: errors.New("read tcp 10.0.0.5:4242->10.1.2.3:25: reset")},
+		"421":             &smtpclient.SendError{Stage: "MAIL FROM", Code: 421, Err: errors.New("421 relay7.operator-internal.test closing")},
+	}
+	kept := map[string]error{
+		"refused recipient": permanent(),
+		"greylisted":        &smtpclient.SendError{Stage: "RCPT TO", Code: 451, Err: errors.New("451 try again later")},
+		"unbuildable":       &smtpclient.PrepareError{Err: errors.New("signing failed: no key")},
+	}
+
+	process := func(t *testing.T, projID string, sendErr error) (queue.Outcome, string) {
+		t.Helper()
+
+		var log strings.Builder
+		p := failoverProcessor(t, []*ssmodel.Server{
+			srv("relay7", func(s *ssmodel.Server) { s.Host = "relay7"; s.ProjectID = projID }),
+		}, &scriptedSend{byHost: map[string]error{"relay7": sendErr}})
+		p.Log = slog.New(slog.NewTextHandler(&log, nil))
+
+		return p.Process(t.Context(), delivery()), log.String()
+	}
+
+	for name, sendErr := range hidden {
+		out, log := process(t, "", sendErr)
+		if out.Kind != queue.KindRetry || !errors.Is(out.Err, errSharedPool) {
+			t.Errorf("%s: outcome %v %q, want a retry with the neutral text", name, out.Kind, out.Err)
+		}
+
+		// The text handler quotes what it logs.
+		if !strings.Contains(log, strings.Trim(strconv.Quote(sendErr.Error()), `"`)) || !strings.Contains(log, "relay7") {
+			t.Errorf("%s: the operator log lacks the server or its error: %s", name, log)
+		}
+	}
+
+	for name, sendErr := range kept {
+		if out, _ := process(t, "", sendErr); !errors.Is(out.Err, sendErr) {
+			t.Errorf("%s: the project reads %q, want %q", name, out.Err, sendErr)
+		}
+	}
+
+	if out, _ := process(t, "proj-a", dial); !errors.Is(out.Err, dial) {
+		t.Errorf("the project's own server: %q, want the detail", out.Err)
 	}
 }

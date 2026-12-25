@@ -233,6 +233,28 @@ func permRead(c fiber.Ctx) error   { return checkPermission(c, permission.Action
 func permWrite(c fiber.Ctx) error  { return checkPermission(c, permission.ActionWrite) }
 func permDelete(c fiber.Ctx) error { return checkPermission(c, permission.ActionDelete) }
 
+// permAlso asks for one more permission than the group and the action
+// name, for a route that acts on a second resource. It stands after the
+// action, so the caller is told about the route's own permission first.
+func permAlso(r permission.Resource, a permission.Action) fiber.Handler {
+	if _, ok := permission.Lookup(r); !ok {
+		panic("permAlso: unknown resource " + string(r))
+	}
+
+	return func(c fiber.Ctx) error {
+		rc := domain.GetRequestContext(c)
+		if rc == nil {
+			return response.Internal(c, errors.New("request context middleware not installed"))
+		}
+
+		if !rc.Permissions.Has(r, a) {
+			return refusePermission(c, r, a)
+		}
+
+		return c.Next()
+	}
+}
+
 func checkPermission(c fiber.Ctx, a permission.Action) error {
 	r, ok := c.Locals(permLocalKey{}).(permission.Resource)
 	if !ok {

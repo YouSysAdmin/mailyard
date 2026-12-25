@@ -119,7 +119,8 @@ inbound:
   tls:
     enabled: true
   # Refuse a message whose From domain publishes DMARC p=reject and
-  # nothing it vouches for passed. Off by default: the verdict is
+  # nothing it vouches for passed, or whose From header cannot be read
+  # well enough to look that policy up. Off by default: the verdict is
   # stored either way, forwarded mail breaks SPF routinely, so turn it
   # on after looking at what real traffic scores.
   reject_on_dmarc_fail: false
@@ -202,6 +203,9 @@ database:
   # Idle matches open so a steady load does not reconnect constantly.
   # Lifetime recycles connections so a fleet drifts back onto a
   # rebalanced or failed-over database.
+  #
+  # Count up to 8 more to the primary per node, and never more than
+  # max_open_conns, for the locks that hold a plan's resource limits.
   max_open_conns: 25
   max_idle_conns: 25
   conn_max_lifetime: 30m

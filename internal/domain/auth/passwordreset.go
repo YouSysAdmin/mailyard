@@ -190,24 +190,14 @@ func (h *Handler) PasswordResetConfirm(c fiber.Ctx) error {
 		return response.Internal(c, err)
 	}
 
-	// SetPassword, not Put: Put writes the whole row from a User read
-	// before this request did anything, so an administrator disabling the
-	// account in between had that undone - and the account walked back in
-	// through its own password reset.
-	if err := h.Runtime.Store.User.SetPassword(c.Context(), u.ID, hash); err != nil {
+	// The password and nothing else a person signs in with. Whoever lost
+	// the second factor too goes to an administrator.
+	//
+	// Not Put: Put writes the whole row from a User read before this
+	// request did anything, so an administrator disabling the account in
+	// between had that undone.
+	if err := h.Runtime.Store.User.ResetPassword(c.Context(), u.ID, hash); err != nil {
 		return response.Internal(c, err)
-	}
-
-	u.PasswordHash = hash
-
-	// A reset proves the mailbox and replaces the password together,
-	// which is all a verification link proves and more.
-	if !u.EmailVerified {
-		if err := h.Runtime.Store.User.MarkEmailVerified(c.Context(), u.ID); err != nil {
-			return response.Internal(c, err)
-		}
-
-		u.EmailVerified = true
 	}
 
 	// A password change that leaves old sessions alive is not a
@@ -285,12 +275,16 @@ func (h *Handler) ChangePassword(c fiber.Ctx) error {
 		return response.Internal(c, err)
 	}
 
-	// SetPassword, not Put: Put writes the whole row from a User read
-	// before this request did anything, so an administrator disabling the
-	// account in between had that undone - and the account walked back in
-	// through its own password reset.
-	if err := h.Runtime.Store.User.SetPassword(c.Context(), u.ID, hash); err != nil {
+	// Only over the password that was just proven. A reset that landed
+	// while this was hashing has already replaced it, and must not be
+	// undone by whoever held the old one.
+	replaced, err := h.Runtime.Store.User.ReplacePassword(c.Context(), u.ID, u.PasswordHash, hash)
+	if err != nil {
 		return response.Internal(c, err)
+	}
+
+	if !replaced {
+		return response.Forbidden(c, "current password is incorrect")
 	}
 
 	u.PasswordHash = hash
@@ -316,8 +310,13 @@ func (h *Handler) ChangePassword(c fiber.Ctx) error {
 		slog.Warn("auth: invalidating reset tokens after password change failed", "user_id", u.ID, "err", err)
 	}
 
-	if err := h.startSession(c, u, ""); err != nil {
+	opened, err := h.startSession(c, u, "")
+	if err != nil {
 		return response.Internal(c, err)
+	}
+
+	if !opened {
+		return response.Unauthorized(c, "the account was changed in the meantime, sign in again")
 	}
 
 	slog.Info("auth: password changed", "user_id", u.ID, "client_ip", clientip.From(c))
@@ -350,9 +349,9 @@ func budgetSpent(ips []string, caller string, perIP, perAccount int) bool {
 		return true
 	}
 
-	key, fromCaller := addressKey(caller), 0
+	key, fromCaller := clientip.Subscriber(caller), 0
 	for _, ip := range ips {
-		if addressKey(ip) == key {
+		if clientip.Subscriber(ip) == key {
 			fromCaller++
 		}
 	}

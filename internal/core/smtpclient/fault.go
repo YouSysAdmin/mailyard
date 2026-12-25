@@ -26,6 +26,18 @@ func (e *ConfigError) Unwrap() error { return e.Err }
 // ServerFault reports that the server's configuration is at fault.
 func (e *ConfigError) ServerFault() bool { return true }
 
+// PrepareError is a message that could not be built or signed. No
+// server was asked about it, so its text names none.
+type PrepareError struct {
+	Err error
+}
+
+// Error renders the failure for a log or a caller.
+func (e *PrepareError) Error() string { return e.Err.Error() }
+
+// Unwrap returns the underlying error, for errors.Is and errors.As.
+func (e *PrepareError) Unwrap() error { return e.Err }
+
 // authFault reports whether an AUTH failure is a definitive refusal:
 // 535 bad credentials, 534 mechanism too weak, 538 encryption
 // required. A 454 is a temporary failure and stays retryable.

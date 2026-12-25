@@ -27,9 +27,12 @@ type upsertInput struct {
 // Responses
 // ----------------------------------------------------------------------------
 
-// ListResponse is the project's stylesheets.
+// ListResponse is a window of the project's stylesheets by name. Total
+// counts all of them, so fewer than that past the offset means the
+// answer ended early and the next one starts at offset plus what came.
 type ListResponse struct {
 	Stylesheets []*tmodel.Stylesheet `json:"stylesheets"`
+	Total       int                  `json:"total"`
 }
 
 // StylesheetResponse is one stylesheet.

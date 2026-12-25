@@ -47,6 +47,10 @@ const (
 	// a webhook off.
 	TypeWebhookDisabled = "webhook_disabled"
 
+	// TypeDomainLost fires when another project proved the zone of a
+	// verified domain and took it over.
+	TypeDomainLost = "domain_lost"
+
 	// TypeSigningKeyExpiry fires while a sender signing certificate is
 	// inside its expiry window.
 	TypeSigningKeyExpiry = "signing_key_expiry"

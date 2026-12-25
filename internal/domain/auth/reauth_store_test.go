@@ -47,7 +47,7 @@ func TestReauthenticationSpendsTheSignInLockout(t *testing.T) {
 		}
 	}
 
-	if !h.loginLocked(t.Context(), u.ID) {
+	if reserved, _ := h.reservePassword(t.Context(), u.ID); reserved {
 		t.Fatalf("%d wrong passwords inside a session did not lock the account", loginMaxFailures)
 	}
 
@@ -102,7 +102,7 @@ func TestARefusedConfirmationSaysWhy(t *testing.T) {
 	}
 
 	for range loginMaxFailures {
-		h.recordPasswordFailure(t.Context(), u.ID)
+		h.reservePassword(t.Context(), u.ID)
 	}
 
 	if status, body := ask("the-right-password"); status != fiber.StatusForbidden || !strings.Contains(body, "temporarily locked") {

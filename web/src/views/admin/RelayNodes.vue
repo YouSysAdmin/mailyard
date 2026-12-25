@@ -57,7 +57,7 @@ async function load() {
   }
 }
 
-const { busy, approve, suspend, remove } = useRelayNodeActions(relayNodesApi, load, 'mail')
+const { busy, approve, suspend, remove, lift } = useRelayNodeActions(relayNodesApi, load, 'mail')
 
 const mxRecord = computed(() => mxRecordFor(mxHosts.value))
 
@@ -151,6 +151,7 @@ onMounted(load)
         @approve="approve"
         @suspend="suspend"
         @remove="remove"
+        @lift="lift"
       />
     </div>
   </div>

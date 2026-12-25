@@ -124,13 +124,14 @@ func ConsoleDocs() []apidoc.Route {
 			Responses:   []apidoc.Response{apidoc.OK("The result.", VerifyResponse{})},
 		},
 		{
-			Method:      "POST",
-			Path:        "/templates/:id/send-test",
-			Summary:     "Send test",
-			Description: "Needs the `templates:write` permission.",
-			PathParams:  []apidoc.Param{{Name: "id"}},
-			Request:     testSendInput{},
-			Responses:   []apidoc.Response{apidoc.Created("The result.", SendResponse{})},
+			Method:  "POST",
+			Path:    "/templates/:id/send-test",
+			Summary: "Send test",
+			Description: "Needs the `templates:write` permission and the `emails:write` permission.\n\n" +
+				"The message is really sent, like any other, so a role that only edits templates is refused.",
+			PathParams: []apidoc.Param{{Name: "id"}},
+			Request:    testSendInput{},
+			Responses:  []apidoc.Response{apidoc.Created("The result.", SendResponse{})},
 		},
 	}
 }

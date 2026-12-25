@@ -134,13 +134,14 @@ func ConsoleDocs() []apidoc.Route {
 			Responses:   []apidoc.Response{apidoc.OK("The result.", ServerResponse{})},
 		},
 		{
-			Method:      "PATCH",
-			Path:        "/smtp-servers/:id",
-			Summary:     "Update",
-			Description: "Needs the `smtp:write` permission.",
-			PathParams:  []apidoc.Param{{Name: "id"}},
-			Request:     updateInput{},
-			Responses:   []apidoc.Response{apidoc.OK("The result.", ServerResponse{})},
+			Method:  "PATCH",
+			Path:    "/smtp-servers/:id",
+			Summary: "Update",
+			Description: "Needs the `smtp:write` permission.\n\n" +
+				"A changed `host` or `port` needs the `password` again when the server has one.",
+			PathParams: []apidoc.Param{{Name: "id"}},
+			Request:    updateInput{},
+			Responses:  []apidoc.Response{apidoc.OK("The result.", ServerResponse{})},
 		},
 		{
 			Method:      "POST",

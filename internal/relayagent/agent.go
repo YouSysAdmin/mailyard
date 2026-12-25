@@ -526,8 +526,11 @@ func (a *Agent) Listener() (addr string, tlsCfg *tls.Config, backend *Backend) {
 // matters: that one is a private transport between our own processes,
 // with implicit TLS and a client certificate. This one takes mail
 // from strangers with no authentication at all, so its only gate is
-// the recipient domain list.
-func (a *Agent) ReceiveListener(maxSize int64, ratePerMinute int) *ReceiveBackend {
+// the recipient domain list. limits is the share of the spool it may
+// fill.
+func (a *Agent) ReceiveListener(maxSize int64, ratePerMinute int, limits ReceivedLimits) *ReceiveBackend {
+	a.spool.LimitReceived(limits)
+
 	return &ReceiveBackend{
 		Spool:  a.spool,
 		Accept: a.accept,

@@ -152,11 +152,18 @@ type Message struct {
 	CampaignID   string `json:"campaign_id"`
 	SubscriberID string `json:"subscriber_id"`
 
-	// Email is the subscriber's address, joined in by the console list
-	// query and never stored. An id tells the operator nothing about
+	// Email is the subscriber's address as it is now, joined in by the
+	// console list query and never stored. An id tells the operator nothing about
 	// who a message went to.
-	Email        string     `json:"email,omitempty"`
-	EmailID      string     `json:"email_id,omitempty"`
+	Email   string `json:"email,omitempty"`
+	EmailID string `json:"email_id,omitempty"`
+
+	// Recipient is the address the message was sent to, stored when it
+	// is claimed for sending. It is how an unsubscribe link finds a
+	// person whose subscriber row was deleted and added again. Personal
+	// data, so an erasure clears it, and empty means unknown.
+	Recipient string `json:"-"`
+
 	Status       string     `json:"status"`
 	ErrorMessage string     `json:"error_message,omitempty"`
 	Variant      string     `json:"variant,omitempty"`

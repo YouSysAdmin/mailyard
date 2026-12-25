@@ -13,8 +13,9 @@ import (
 	authdomain "github.com/yousysadmin/mailyard/internal/domain/auth"
 )
 
-// refuseCrossSite refuses a mutating request that rides on the session
-// cookie from an origin that is not ours.
+// refuseCrossSite refuses a mutating request that rides on what a
+// browser lends to any page, from an origin that is not ours. That is
+// the session cookie, and with auth.disabled the connection itself.
 //
 // SameSite=Strict alone is a SITE boundary, not an ORIGIN one: a page
 // on blog.example.com is same-site to mail.example.com, so the browser
@@ -50,6 +51,11 @@ import (
 // to ride on, and a browser app holding a key on another origin is
 // exactly the client cors exists for. Reads are let through too - a
 // cross-site GET cannot read the answer without CORS.
+//
+// With auth.disabled there is no cookie and every request is an
+// administrator's, so what a page rides on is that the visitor's browser
+// can reach the server. Every mutating request without a bearer is
+// checked then.
 func refuseCrossSite(rt *env.Runtime) fiber.Handler {
 	allowed := map[string]bool{}
 	if o := originOf(rt.Config.Server.PublicURL); o != "" {
@@ -68,7 +74,11 @@ func refuseCrossSite(rt *env.Runtime) fiber.Handler {
 			return c.Next()
 		}
 
-		if bearerToken(c) != "" || authdomain.SessionCookieValue(c, rt) == "" {
+		if bearerToken(c) != "" {
+			return c.Next()
+		}
+
+		if !rt.Config.Auth.Disabled && authdomain.SessionCookieValue(c, rt) == "" {
 			return c.Next()
 		}
 

@@ -95,8 +95,8 @@ Two things about this route will surprise you if you treat the method literally:
 - **Omitted fields are cleared.** `name`, `timezone` and `language` are written from the request unconditionally, so a
   body carrying only `email` and `name` blanks the timezone and language you had.
 
-`custom_fields` is the one exception — leave it out and the stored object is kept. Send the subscriber back whole,
-which is what a `GET` immediately before makes easy.
+`custom_fields` is an exception — leave it out and the stored object is kept. Send the other fields back whole, which is
+what a `GET` immediately before makes easy.
 {{< /callout >}}
 
 ```json
@@ -108,6 +108,10 @@ which is what a `GET` immediately before makes easy.
   "custom_fields": {"company": "New Corp", "plan": "enterprise"}
 }
 ```
+
+`status` is the other exception. Leave it out and it is not touched, not even when the person unsubscribed while you were
+editing. Send it only to change it: a copy read before an unsubscribe still says `subscribed`, and sending that back
+subscribes them again.
 
 Moving `status` to `unsubscribed` stamps `unsubscribed_at`. Changing the address to one another subscriber holds is
 refused with `409`.
@@ -124,7 +128,9 @@ mailed by a transactional send. If the intent is "never mail this person again",
 
 ## Custom fields
 
-`custom_fields` is a flat JSON object, up to 50 keys.
+`custom_fields` is a flat JSON object, up to 50 keys and 16 KiB of JSON. An import is held to both on the merged
+result. A subscriber stored with more than that before the limit existed can still be read and edited, as long as the
+fields themselves are left as they are.
 
 {{< callout type="warning" title="They are flattened into the template data" >}}
 A campaign merges the subscriber's custom fields into the **top level** of the render data. So a field called `company`

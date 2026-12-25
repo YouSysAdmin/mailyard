@@ -63,6 +63,19 @@ const recorded = computed(() => {
   ]
 })
 
+/** The custom fields as the form shows them, pretty-printed: this is the
+ * only view of them and a one-line object is unreadable past two keys. */
+function customText(s: Subscriber): string {
+  return JSON.stringify(s.custom_fields ?? {}, null, 2)
+}
+
+/** The custom fields to send, or undefined when nobody edited them. */
+function customPayload(s: Subscriber): Record<string, unknown> | undefined {
+  if (form.value.custom === customText(s)) return undefined
+
+  return form.value.custom.trim() ? JSON.parse(form.value.custom) : {}
+}
+
 function fill(s: Subscriber) {
   form.value = {
     email: s.email,
@@ -70,9 +83,7 @@ function fill(s: Subscriber) {
     status: s.status,
     timezone: s.timezone ?? '',
     language: s.language ?? '',
-    // Pretty-printed, because this is the only view of it and a
-    // one-line object is unreadable past two keys.
-    custom: JSON.stringify(s.custom_fields ?? {}, null, 2),
+    custom: customText(s),
   }
 }
 
@@ -101,18 +112,21 @@ async function loadLists() {
 }
 
 async function save() {
-  if (!subscriber.value) return
+  const loaded = subscriber.value
+  if (!loaded) return
 
   clear()
   saving.value = true
   try {
-    const res = await subscribersApi.update(subscriber.value.id, {
+    const res = await subscribersApi.update(loaded.id, {
       email: form.value.email.trim(),
       name: form.value.name.trim(),
-      status: form.value.status,
+      // Only when somebody moved it. The status loaded with the page may
+      // be older than an unsubscribe, and sending it back would undo one.
+      status: form.value.status === loaded.status ? undefined : form.value.status,
       timezone: form.value.timezone.trim(),
       language: form.value.language.trim(),
-      custom_fields: form.value.custom.trim() ? JSON.parse(form.value.custom) : {},
+      custom_fields: customPayload(loaded),
     })
     subscriber.value = res.data.subscriber
     // Re-filled from the answer rather than left as typed: the server

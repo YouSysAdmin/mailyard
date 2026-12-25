@@ -39,6 +39,10 @@ nothing, is a legitimate configuration. The password is sealed at rest and never
 On `PATCH /api/v1/smtp-servers/{id}` an empty `password` leaves the stored one in place, so a form can send the field
 blank without erasing it. An empty `username` clears the login.
 
+A `PATCH` that changes the `host` or the `port` of a server with a stored password must carry the `password` again,
+and is refused with a `400` naming the `password` field otherwise. The stored password was entered for the old address
+and is never sent to another one.
+
 ### Encryption Options
 
 | Value      | Port | Description                     |

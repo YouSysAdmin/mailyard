@@ -15,6 +15,7 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/settings"
 	"github.com/yousysadmin/mailyard/internal/core/store"
 	coretracking "github.com/yousysadmin/mailyard/internal/core/tracking"
+	cmodel "github.com/yousysadmin/mailyard/internal/models/campaign"
 	dmodel "github.com/yousysadmin/mailyard/internal/models/domain"
 	emailmodel "github.com/yousysadmin/mailyard/internal/models/email"
 	planmodel "github.com/yousysadmin/mailyard/internal/models/plan"
@@ -101,10 +102,18 @@ func (f acceptLists) Get(_ context.Context, _, id string) (*ulmodel.List, error)
 	return nil, nil
 }
 
+// noCampaigns answers that a message belongs to no campaign.
+type noCampaigns struct{ store.CampaignStore }
+
+func (noCampaigns) GetMessageByEmail(context.Context, string) (*cmodel.Message, error) {
+	return nil, nil
+}
+
 func acceptingService(emails *acceptEmails, plan *planmodel.Plan, list *ulmodel.List, blocked ...string) *Service {
 	return &Service{
 		Store: &store.Store{
 			Email:           emails,
+			Campaign:        noCampaigns{},
 			Project:         acceptProjects{},
 			Plan:            acceptPlans{plan: plan},
 			Suppression:     acceptSuppressions{blocked: blocked},
@@ -223,6 +232,13 @@ func TestRetryRefusesClearedContentAndDropsSuppressed(t *testing.T) {
 
 	if !slices.Equal(emails.reset, []string{"bob@x.test"}) {
 		t.Errorf("retry recipients = %v, want the suppressed one dropped", emails.reset)
+	}
+
+	orphan := failed(time.Now(), "hello")
+	orphan.CampaignID = "c1"
+	emails = &acceptEmails{row: orphan}
+	if _, err := acceptingService(emails, nil, nil).Retry(t.Context(), "proj-a", "e1"); !errors.As(err, &ce) || emails.reset != nil {
+		t.Errorf("retry of a deleted campaign's mail = %v, want a conflict", err)
 	}
 
 	emails = &acceptEmails{row: failed(time.Now(), "hello")}

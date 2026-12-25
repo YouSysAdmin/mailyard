@@ -70,12 +70,18 @@ On each sign-in, in order:
 1. **The stored identity link** - the pair of provider and the provider's `sub` claim. This is the most stable key and
    survives the user changing their email at the provider.
 2. **Email address** - links a provider identity to an account that already exists, which is how an existing local user
-   adopts SSO. That user keeps their password unless an admin removes it.
+   adopts SSO. That user keeps their password unless an admin removes it. Two accounts are refused instead of linked:
+   one whose address was never [proven](/docs/admin/user-management#reclaim-an-account), since whoever typed it at signup
+   chose the password, and one already linked to a different `sub` at the same provider.
 3. **Create** - when the provider allows auto-registration.
 
 New accounts are created as ordinary users. The single exception is the very first account on a brand-new installation,
 which becomes an admin so whoever set the provider up can administer it. Satisfying an allowlist is never a privilege
 grant.
+
+An account holds one `sub` per provider. When a provider hands an address to another person, that person is refused rather
+than signed in as the previous holder. If it is the same person with a new `sub`,
+[unlink the old identity](/docs/admin/user-management#linked-identities) first.
 
 The identity link is keyed on the pair `(provider, subject)`, not the subject alone, because a subject is only unique
 within its issuer. One person can hold identities at several providers, and two providers can hand out the same subject

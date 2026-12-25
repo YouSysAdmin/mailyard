@@ -223,6 +223,13 @@ func (c *Client) ApproveAdminRelayNode(ctx context.Context, id string, opts ...R
 	return do[StatusResponse](ctx, c, "POST", fmt.Sprintf("/admin/relay-nodes/%s/approve", escape(id)), nil, opts)
 }
 
+// LiftSuspensionAdminRelayNode Lift a platform suspension.
+//
+// POST /admin/relay-nodes/:id/lift-suspension
+func (c *Client) LiftSuspensionAdminRelayNode(ctx context.Context, id string, opts ...RequestOption) (StatusResponse, error) {
+	return do[StatusResponse](ctx, c, "POST", fmt.Sprintf("/admin/relay-nodes/%s/lift-suspension", escape(id)), nil, opts)
+}
+
 // SuspendAdminRelayNode Suspend.
 //
 // POST /admin/relay-nodes/:id/suspend
@@ -349,6 +356,21 @@ func (c *Client) UpdateAdminUser(ctx context.Context, id string, body UserUpdate
 // DELETE /admin/users/:id/2fa
 func (c *Client) DeleteAdminUser2fa(ctx context.Context, id string, opts ...RequestOption) (UserResponse, error) {
 	return do[UserResponse](ctx, c, "DELETE", fmt.Sprintf("/admin/users/%s/2fa", escape(id)), nil, opts)
+}
+
+// ListAdminUserIdentities Identities.
+//
+// GET /admin/users/:id/identities
+func (c *Client) ListAdminUserIdentities(ctx context.Context, id string, opts ...RequestOption) (IdentitiesResponse, error) {
+	return do[IdentitiesResponse](ctx, c, "GET", fmt.Sprintf("/admin/users/%s/identities", escape(id)), nil, opts)
+}
+
+// DeleteAdminUserIdentity Unlink identity.
+//
+// DELETE /admin/users/:id/identities/:providerId
+func (c *Client) DeleteAdminUserIdentity(ctx context.Context, id string, providerId string, opts ...RequestOption) error {
+	_, err := do[struct{}](ctx, c, "DELETE", fmt.Sprintf("/admin/users/%s/identities/%s", escape(id), escape(providerId)), nil, opts)
+	return err
 }
 
 // DeleteAdminUserPasskey Reset passkeys.

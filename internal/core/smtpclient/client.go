@@ -308,7 +308,7 @@ func sendViaClient(client *smtp.Client, auth smtp.Auth, msg *Message) error {
 
 	raw, err := msg.Build()
 	if err != nil {
-		return wrapSendError("DATA", "", fmt.Errorf("build message: %w", err))
+		return wrapSendError("DATA", "", &PrepareError{Err: fmt.Errorf("build message: %w", err)})
 	}
 
 	if msg.Sign != nil {
@@ -319,7 +319,7 @@ func sendViaClient(client *smtp.Client, auth smtp.Auth, msg *Message) error {
 			// recipient's spam folder and nothing in the delivery log
 			// explains why, which is a far worse failure than a visible
 			// retry.
-			return fmt.Errorf("signing failed: %w", serr)
+			return &PrepareError{Err: fmt.Errorf("signing failed: %w", serr)}
 		}
 
 		raw = signed

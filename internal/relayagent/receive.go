@@ -267,6 +267,9 @@ type receiveSession struct {
 	from    string
 	to      []string
 
+	// messages counts what this connection handed over, across resets.
+	messages int
+
 	// domain is the accept-list name the first recipient matched. One
 	// transaction carries one name, because the platform ingests one
 	// domain per message.
@@ -291,9 +294,33 @@ func (s *receiveSession) Reset() {
 // Logout implements smtp.Session.
 func (s *receiveSession) Logout() error { return nil }
 
+// errReceivedFull is the answer to mail there is no room for. Temporary,
+// so the sender keeps the message and comes back.
+var errReceivedFull = &smtp.SMTPError{Code: 452, EnhancedCode: smtp.EnhancedCode{4, 3, 1},
+	Message: "insufficient storage, try again later"}
+
 // Mail implements smtp.Session, recording the envelope sender SPF will
 // be computed against.
-func (s *receiveSession) Mail(from string, _ *smtp.MailOptions) error {
+//
+// A full queue is refused here, before the sender transmits a body that
+// would only be thrown away.
+func (s *receiveSession) Mail(from string, opts *smtp.MailOptions) error {
+	if s.messages >= maxSessionMessages {
+		return &smtp.SMTPError{Code: 421, EnhancedCode: smtp.EnhancedCode{4, 7, 0},
+			Message: "too many messages in one session, connect again"}
+	}
+
+	var declared int64
+	if opts != nil {
+		declared = opts.Size
+	}
+
+	if err := s.backend.Spool.RoomForReceived(declared); err != nil {
+		s.backend.Log.Warn("relay node: received mail deferred", "client_ip", s.ip, "err", err)
+
+		return errReceivedFull
+	}
+
 	// An empty MAIL FROM is a null return path, which is what a bounce
 	// report carries - and bounces are the reason this listener exists.
 	if from != "" {
@@ -371,6 +398,10 @@ func (s *receiveSession) Rcpt(to string, _ *smtp.RcptOptions) error {
 // this node stands in for.
 const maxSessionRecipients = 100
 
+// maxSessionMessages is what one connection may hand over before it has
+// to come back and be counted by the session budget again.
+const maxSessionMessages = 100
+
 // Data implements smtp.Session, spooling the message into the received
 // bucket before answering 250.
 func (s *receiveSession) Data(r io.Reader) (err error) {
@@ -417,12 +448,20 @@ func (s *receiveSession) Data(r io.Reader) (err error) {
 		NextAttempt:  time.Now().UTC(),
 	}
 
-	if perr := s.backend.Spool.PutReceived(m, raw); perr != nil {
+	perr := s.backend.Spool.PutReceived(m, raw)
+	if errors.Is(perr, ErrReceivedFull) {
+		s.backend.Log.Warn("relay node: received mail deferred", "client_ip", s.ip, "err", perr)
+
+		return errReceivedFull
+	}
+
+	if perr != nil {
 		s.backend.Log.Error("relay node: could not spool received mail", "err", perr)
 
 		return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 3, 0}, Message: "could not queue message"}
 	}
 
+	s.messages++
 	s.backend.Log.Info("relay node: received",
 		"id", m.ID, "from", safetext.MaskAddress(s.from), "recipients", len(s.to), "bytes", len(raw), "client_ip", s.ip)
 
@@ -463,7 +502,9 @@ func NewReceiveServer(b *ReceiveBackend, addr, hostname string, tlsCfg *tls.Conf
 func (a *Agent) forwardLoop(ctx context.Context) {
 	tick := time.Tick(30 * time.Second)
 	for {
-		a.forwardReceived(ctx)
+		for ctx.Err() == nil && a.forwardReceived(ctx) {
+		}
+
 		select {
 		case <-ctx.Done():
 			return
@@ -488,25 +529,41 @@ func (a *Agent) forwardWakeup() {
 // steady progress rather than one enormous attempt that times out.
 const forwardBatch = 20
 
-func (a *Agent) forwardReceived(ctx context.Context) {
+// forwardReceived makes one pass and says whether to go on with the next
+// at once: this one was full, and something in it went through. One pass
+// per tick is less than a burst brings, and what is left over holds back
+// everything behind it. A pass in which nothing went through is a
+// platform that is not answering, and that waits for the tick.
+func (a *Agent) forwardReceived(ctx context.Context) bool {
 	now := time.Now().UTC()
 	due, err := a.spool.ReceivedDue(now, forwardBatch)
 	if err != nil {
 		a.log.Error("relay node: could not read received mail", "err", err)
 
-		return
+		return false
 	}
 
+	settled, stuck := 0, false
 	for _, m := range due {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 
-		a.forwardOne(ctx, m)
+		done, err := a.forwardOne(ctx, m)
+		if err != nil {
+			stuck = true
+		} else if done {
+			settled++
+		}
 	}
+
+	return len(due) == forwardBatch && settled > 0 && !stuck
 }
 
-func (a *Agent) forwardOne(ctx context.Context, m *Received) {
+// forwardOne sends one message and reports whether it left the queue. An
+// error means the queue could not be written, so the message is still due
+// and going straight on would send it again.
+func (a *Agent) forwardOne(ctx context.Context, m *Received) (bool, error) {
 	body, err := a.spool.ReceivedBody(m.ID)
 	if err != nil {
 		// The bytes are gone and no attempt can bring them back.
@@ -514,11 +571,12 @@ func (a *Agent) forwardOne(ctx context.Context, m *Received) {
 		// cannot read for the rest of its life.
 		a.log.Error("relay node: received message body is missing, dropping it", "id", m.ID, "err", err)
 
-		if rerr := a.spool.RemoveReceived(m.ID); rerr != nil {
+		rerr := a.spool.RemoveReceived(m.ID)
+		if rerr != nil {
 			a.log.Error("relay node: could not drop a bodyless entry", "id", m.ID, "err", rerr)
 		}
 
-		return
+		return true, rerr
 	}
 
 	res, err := a.ctrl.Inbound(ctx, a.nodeID, a.token, InboundMessage{
@@ -538,11 +596,12 @@ func (a *Agent) forwardOne(ctx context.Context, m *Received) {
 				"id", m.ID, "reason", res.Reason, "recipients", len(m.Recipients))
 		}
 
-		if rerr := a.spool.RemoveReceived(m.ID); rerr != nil {
+		rerr := a.spool.RemoveReceived(m.ID)
+		if rerr != nil {
 			a.log.Error("relay node: could not clear forwarded mail", "id", m.ID, "err", rerr)
 		}
 
-		return
+		return true, rerr
 
 	default:
 		if ce, ok := errors.AsType[*ControlError](err); ok && ce.Fatal() {
@@ -552,14 +611,15 @@ func (a *Agent) forwardOne(ctx context.Context, m *Received) {
 			a.log.Error("relay node: forwarded mail refused permanently, dropping it",
 				"id", m.ID, "recipients", len(m.Recipients), "err", err)
 
-			if rerr := a.spool.RemoveReceived(m.ID); rerr != nil {
+			rerr := a.spool.RemoveReceived(m.ID)
+			if rerr != nil {
 				a.log.Error("relay node: could not drop refused mail", "id", m.ID, "err", rerr)
 			}
 
-			return
+			return true, rerr
 		}
 
-		a.retryForward(m, err)
+		return false, a.retryForward(m, err)
 	}
 }
 
@@ -570,7 +630,10 @@ func (a *Agent) forwardOne(ctx context.Context, m *Received) {
 // the same window the outbound queue uses. The alternative - keeping
 // it forever - fills a disk on a node nobody is watching, and hides
 // the fact that the link has been down for a week.
-func (a *Agent) retryForward(m *Received, cause error) {
+//
+// The error is about the queue, not the forward: the schedule could not
+// be written.
+func (a *Agent) retryForward(m *Received, cause error) error {
 	m.Attempts++
 	m.LastError = cause.Error()
 
@@ -578,20 +641,24 @@ func (a *Agent) retryForward(m *Received, cause error) {
 		a.log.Error("relay node: giving up on forwarding a received message",
 			"id", m.ID, "age", time.Since(m.ReceivedAt).String(),
 			"attempts", m.Attempts, "err", cause)
-		if rerr := a.spool.RemoveReceived(m.ID); rerr != nil {
+		rerr := a.spool.RemoveReceived(m.ID)
+		if rerr != nil {
 			a.log.Error("relay node: could not drop an expired message", "id", m.ID, "err", rerr)
 		}
 
-		return
+		return rerr
 	}
 
 	m.NextAttempt = time.Now().UTC().Add(forwardBackoff(m.Attempts))
-	if uerr := a.spool.UpdateReceived(m); uerr != nil {
+	uerr := a.spool.UpdateReceived(m)
+	if uerr != nil {
 		a.log.Error("relay node: could not reschedule a forward", "id", m.ID, "err", uerr)
 	}
 
 	a.log.Warn("relay node: could not forward received mail, will retry",
 		"id", m.ID, "attempts", m.Attempts, "next", m.NextAttempt.Format(time.RFC3339), "err", cause)
+
+	return uerr
 }
 
 // forwardBackoff doubles to a ten minute ceiling.

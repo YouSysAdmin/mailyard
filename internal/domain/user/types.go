@@ -6,6 +6,7 @@ import (
 	projmodel "github.com/yousysadmin/mailyard/internal/models/project"
 	usermodel "github.com/yousysadmin/mailyard/internal/models/user"
 	"strings"
+	"time"
 )
 
 // The wire types of this domain: what requests carry in and what
@@ -48,8 +49,16 @@ type updateInput struct {
 
 	// EmailVerified lets an admin unstick a self-registered account
 	// that cannot receive the link (or was created while system mail
-	// was misconfigured).
+	// was misconfigured). It lets the account sign in and proves nothing
+	// about the address.
 	EmailVerified *bool `json:"email_verified"`
+
+	// EmailProven set to true hands an account whose address was never
+	// proven to the owner of that address: its password is replaced by
+	// the one in this request or removed, and its passkeys, second
+	// factor, recovery codes and sessions go. No effect on an account
+	// already proven.
+	EmailProven *bool `json:"email_proven"`
 }
 
 // ----------------------------------------------------------------------------
@@ -80,6 +89,22 @@ type RevokedResponse struct {
 // it before disabling or deleting them.
 type ProjectsResponse struct {
 	Projects []*projmodel.Project `json:"projects"`
+}
+
+// LinkedIdentity is one identity provider account bound to a user.
+type LinkedIdentity struct {
+	ProviderID   string    `json:"provider_id"`
+	ProviderName string    `json:"provider_name"`
+	Subject      string    `json:"subject"`
+	Email        string    `json:"email"`
+	CreatedAt    time.Time `json:"created_at"`
+	LastLoginAt  time.Time `json:"last_login_at"`
+}
+
+// IdentitiesResponse lists the identity provider accounts bound to a
+// user.
+type IdentitiesResponse struct {
+	Identities []LinkedIdentity `json:"identities"`
 }
 
 // trimPassword trims a password that has content and leaves one made

@@ -14,7 +14,7 @@ import (
 
 type oneNode struct{ store.RelayNodeStore }
 
-func (oneNode) ListAll(context.Context) ([]*nodemodel.Node, error) {
+func (oneNode) List(context.Context, string) ([]*nodemodel.Node, error) {
 	return []*nodemodel.Node{{ID: pendingNodeID, ServerID: pendingServerID}}, nil
 }
 
@@ -55,12 +55,12 @@ func TestAnIPLiteralIsTakenInEverySpelling(t *testing.T) {
 			t.Fatalf("validHost(%q): %v", tc.asked, err)
 		}
 
-		taken, err := h.hostTaken(t.Context(), host)
+		holder, err := h.hostHolder(t.Context(), "", host)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		if taken != tc.taken {
+		if taken := holder != nil; taken != tc.taken {
 			t.Errorf("stored %q, asked %q: taken=%v, want %v", tc.stored, tc.asked, taken, tc.taken)
 		}
 	}

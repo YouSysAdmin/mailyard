@@ -15,17 +15,23 @@ import "github.com/yousysadmin/mailyard/internal/core/apidoc"
 func ConsoleDocs() []apidoc.Route {
 	return []apidoc.Route{
 		{
-			Method:      "GET",
-			Path:        "/stylesheets/",
-			Summary:     "List",
-			Description: "Needs the `templates:read` permission.",
-			Responses:   []apidoc.Response{apidoc.OK("The result.", ListResponse{})},
+			Method:  "GET",
+			Path:    "/stylesheets/",
+			Summary: "List",
+			Description: "Needs the `templates:read` permission. By name, with the CSS. An answer ends " +
+				"early once it carries 2 MiB of CSS: while `offset` plus the rows received is " +
+				"less than `total`, ask again from there.",
+			Query: []apidoc.Param{
+				{Name: "limit", Type: "integer", Description: "Page size, at most 200. Without it only the size of the CSS ends an answer."},
+				{Name: "offset", Type: "integer", Description: "Rows to skip."},
+			},
+			Responses: []apidoc.Response{apidoc.OK("The result.", ListResponse{})},
 		},
 		{
 			Method:      "POST",
 			Path:        "/stylesheets/",
 			Summary:     "Create",
-			Description: "Needs the `templates:write` permission.",
+			Description: "Needs the `templates:write` permission. A project may hold 500, and one more is refused with 429.",
 			Request:     upsertInput{},
 			Responses:   []apidoc.Response{apidoc.Created("The result.", StylesheetResponse{})},
 		},

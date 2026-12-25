@@ -56,6 +56,14 @@ func (s *quotaSubscribers) GetByEmail(_ context.Context, _, email string) (*subm
 
 func (s *quotaSubscribers) Count(context.Context, string) (int, error) { return len(s.held), nil }
 
+func (s *quotaSubscribers) UpdateProfile(_ context.Context, sub *submodel.Subscriber) (*submodel.Subscriber, error) {
+	return sub, nil
+}
+
+func (s *quotaSubscribers) SetStatus(_ context.Context, _, _, status string) (*submodel.Subscriber, error) {
+	return &submodel.Subscriber{ID: "s1", ProjectID: "p1", Status: status}, nil
+}
+
 func (s *quotaSubscribers) Put(context.Context, *submodel.Subscriber) error {
 	s.puts++
 
@@ -107,5 +115,34 @@ func TestSubscribeRespectsTheSubscriberCap(t *testing.T) {
 
 	if code := subscribe("old@example.invalid"); code != fiber.StatusCreated {
 		t.Fatalf("an address already held answered %d, want 201", code)
+	}
+}
+
+// Subscribe holds custom fields to the same bound as every other route.
+func TestSubscribeBoundsCustomFields(t *testing.T) {
+	subs := &quotaSubscribers{held: map[string]*submodel.Subscriber{
+		"old@example.invalid": {ID: "s1", ProjectID: "p1", Email: "old@example.invalid"},
+	}}
+	h := &Handler{Runtime: &env.Runtime{Store: &store.Store{Subscriber: subs, SubscriberList: quotaLists{}}}}
+	app := fiber.New()
+	app.Post("/", func(c fiber.Ctx) error {
+		c.Locals(domain.ContextKey, &domain.RequestContext{Project: &projmodel.Project{ID: "p1"}})
+
+		return h.Subscribe(c)
+	})
+
+	for size, want := range map[int]int{1000: fiber.StatusCreated, 17000: fiber.StatusBadRequest} {
+		req := httptest.NewRequest("POST", "/", strings.NewReader(`{"list_id":"`+quotaListID+
+			`","email":"old@example.invalid","custom_fields":{"a":"`+strings.Repeat("v", size)+`"}}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%d bytes answered %d, want %d", size, resp.StatusCode, want)
+		}
 	}
 }

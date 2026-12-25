@@ -134,6 +134,15 @@ relay_node:
     # rate is set by strangers.
     rate_per_minute: 120
 
+    # What received mail may take of the spool while it waits to be
+    # forwarded: bytes, messages, and the disk space it has to leave free.
+    # The outbound queue is on the same disk, so without a bound a stranger
+    # could stop delivery by filling it. Past any of them new mail is
+    # answered 452 and the sender tries again later. 0 turns one off.
+    max_queued_bytes: 5368709120
+    max_queued_messages: 50000
+    min_free_bytes: 268435456
+
     # Read the real client address from a balancer in front of this port.
     #
     # The node ASSERTS client_ip to the platform and SPF is computed from

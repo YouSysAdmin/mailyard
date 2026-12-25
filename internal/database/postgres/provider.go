@@ -69,7 +69,7 @@ func BindStore(p *Postgres, cr *crypto.Service, reads env.ReplicaReadsConfig) *s
 	}
 
 	return &store.Store{
-		Locks:           database.NewLocks(p.db),
+		Locks:           database.NewLocks(p.locks),
 		User:            user.NewStore(p.db),
 		Project:         project.NewStore(p.db),
 		AlertRecipients: project.NewAlertRecipients(p.db),

@@ -40,18 +40,28 @@ func TestAClaimIsPerProjectUntilItVerifies(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Put saves the row and gives no verification.
 	d.Verified = true
 	if err := s.Put(ctx, d); err != nil {
-		t.Fatalf("verify: %v", err)
+		t.Fatal(err)
 	}
 
-	dropped, err := s.DropStaleClaims(ctx, "victim.example", ownerProj)
-	if err != nil || dropped != 2 {
-		t.Fatalf("DropStaleClaims = %d %v, want the two stale claims", dropped, err)
+	if got, _ := s.Get(ctx, ownerProj, owner); got == nil || got.Verified {
+		t.Fatalf("after Put the claim is %+v, want it there and unverified", got)
 	}
 
-	if got, _ := s.Get(ctx, ownerProj, owner); got == nil {
-		t.Error("the verified claim itself was dropped")
+	if taken, err := s.VerifyOwned(ctx, d, nil); err != nil || len(taken) != 0 {
+		t.Fatalf("VerifyOwned = %v %v, want nothing taken", taken, err)
+	}
+
+	if got, _ := s.Get(ctx, ownerProj, owner); got == nil || !got.Verified {
+		t.Errorf("the verified claim is %+v", got)
+	}
+
+	for _, id := range []string{squatter, below} {
+		if got, _ := s.Get(ctx, thirdProj, id); got != nil {
+			t.Errorf("the stale claim of %s was kept", got.Domain)
+		}
 	}
 
 	// A second verified row for one name cannot exist.

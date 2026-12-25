@@ -32,7 +32,8 @@ clients, which beats a failed send on a path where refusing costs somebody their
 POST /api/v1/stylesheets
 ```
 
-`name` is required, `css` is optional and capped at 256 KB.
+`name` is required, `css` is optional and capped at 256 KB. A project may hold 500 stylesheets, the ones a template
+import creates included. One more is refused with `429`.
 
 ```bash
 curl -X POST http://localhost:3000/api/v1/stylesheets \
@@ -49,6 +50,10 @@ curl -X POST http://localhost:3000/api/v1/stylesheets \
 ```
 GET /api/v1/stylesheets
 ```
+
+By name, each with its CSS, and `total` counting all of them. An answer ends early once it carries 2 MB of CSS, which
+few projects reach. While `offset` plus the rows you received is less than `total`, ask again with `offset` set to that
+sum. `limit` asks for a smaller page, at most 200.
 
 ## Read one
 

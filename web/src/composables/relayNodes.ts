@@ -22,6 +22,8 @@ export interface RelayNodeWrites {
   approve: (id: string) => Promise<unknown>
   suspend: (id: string) => Promise<unknown>
   remove: (id: string) => Promise<unknown>
+  /** Platform only: end the platform's suspension of a project's node. */
+  lift?: (id: string) => Promise<unknown>
 }
 
 export interface RelayNodeActions {
@@ -30,6 +32,7 @@ export interface RelayNodeActions {
   approve: (node: RelayNode) => Promise<void>
   suspend: (node: RelayNode) => Promise<void>
   remove: (node: RelayNode) => Promise<void>
+  lift: (node: RelayNode) => Promise<void>
 }
 
 /**
@@ -79,6 +82,18 @@ export function useRelayNodeActions(
     )
   }
 
+  async function lift(node: RelayNode) {
+    const end = api.lift
+    if (!end) return
+
+    await run(
+      node,
+      () => end(node.id),
+      `${node.name} is back in the hands of its project`,
+      'Failed to lift the suspension',
+    )
+  }
+
   // The only one that asks first. Approving and suspending are both
   // reversible from this page. This one is not - the node loses its
   // certificate and has to enrol again.
@@ -94,7 +109,7 @@ export function useRelayNodeActions(
     await run(node, () => api.remove(node.id), 'Node removed', 'Failed to remove the node')
   }
 
-  return { busy, approve, suspend, remove }
+  return { busy, approve, suspend, remove, lift }
 }
 
 /**

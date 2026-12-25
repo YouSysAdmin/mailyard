@@ -11,7 +11,10 @@
 // domain accepts mail, not that the mailbox exists.
 //
 // The intrinsic checks (syntax, disposable, role, MX) depend only on
-// the address, so they are cached. Per-project facts (suppressed,
+// the address, so they are cached. The entry belongs to the project that
+// asked, because `cached` and `checked_at` describe an earlier check and
+// one project must not learn of another's. The MX answers under it are
+// shared, they carry no trace of who asked. Per-project facts (suppressed,
 // previously bounced) are layered on fresh every call - a cached
 // verdict must never claim an address is fine after you suppressed
 // it a second ago.
@@ -102,8 +105,14 @@ type Verifier struct {
 	resolver Resolver
 
 	mu       sync.RWMutex
-	results  map[string]cachedResult
+	results  map[resultKey]cachedResult
 	mxAnswer map[string]cachedMX
+}
+
+// resultKey names one project's result for one address.
+type resultKey struct {
+	projectID string
+	addr      string
 }
 
 type cachedResult struct {
@@ -133,7 +142,7 @@ func New(cfg Config) *Verifier {
 	return &Verifier{
 		cfg:      cfg,
 		resolver: netResolver{r: net.DefaultResolver},
-		results:  map[string]cachedResult{},
+		results:  map[resultKey]cachedResult{},
 		mxAnswer: map[string]cachedMX{},
 	}
 }
@@ -145,18 +154,20 @@ func (v *Verifier) WithResolver(r Resolver) *Verifier {
 	return v
 }
 
-// Check runs the intrinsic checks for one address. Per-project
-// facts are the caller's job to layer on - see the package comment.
+// Check runs the intrinsic checks for one address, asked by projectID.
+// Per-project facts are the caller's job to layer on - see the package
+// comment.
 //
 // Checks run cheapest-first and stop as soon as the verdict is
 // settled, so a malformed address or a known disposable domain never
 // costs a DNS lookup.
-func (v *Verifier) Check(ctx context.Context, email string, fresh bool) Result {
+func (v *Verifier) Check(ctx context.Context, projectID, email string, fresh bool) Result {
 	addr := strings.ToLower(strings.TrimSpace(email))
+	key := resultKey{projectID: projectID, addr: addr}
 	now := time.Now().UTC()
 
 	if !fresh {
-		if hit, ok := v.cachedResult(addr, now); ok {
+		if hit, ok := v.cachedResult(key, now); ok {
 			hit.Cached = true
 
 			return hit
@@ -174,7 +185,7 @@ func (v *Verifier) Check(ctx context.Context, email string, fresh bool) Result {
 		res.Status = StatusInvalid
 		res.Score = 0
 		res.Reason = "the address is not syntactically valid"
-		v.store(addr, res, now)
+		v.store(key, res, now)
 
 		return res
 	}
@@ -186,7 +197,7 @@ func (v *Verifier) Check(ctx context.Context, email string, fresh bool) Result {
 		res.Score = 10
 		res.Checks.Disposable = true
 		res.Reason = "the domain is a known disposable mail provider"
-		v.store(addr, res, now)
+		v.store(key, res, now)
 
 		return res
 	}
@@ -220,15 +231,15 @@ func (v *Verifier) Check(ctx context.Context, email string, fresh bool) Result {
 		res.Score = 90
 	}
 
-	v.store(addr, res, now)
+	v.store(key, res, now)
 
 	return res
 }
 
-func (v *Verifier) cachedResult(addr string, now time.Time) (Result, bool) {
+func (v *Verifier) cachedResult(key resultKey, now time.Time) (Result, bool) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	hit, ok := v.results[addr]
+	hit, ok := v.results[key]
 	if !ok || now.Sub(hit.at) > v.cfg.CacheTTL {
 		return Result{}, false
 	}
@@ -236,10 +247,10 @@ func (v *Verifier) cachedResult(addr string, now time.Time) (Result, bool) {
 	return hit.res, true
 }
 
-func (v *Verifier) store(addr string, res Result, now time.Time) {
+func (v *Verifier) store(key resultKey, res Result, now time.Time) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.results[addr] = cachedResult{res: res, at: now}
+	v.results[key] = cachedResult{res: res, at: now}
 	if len(v.results) > maxCacheEntries {
 		v.evictLocked(now)
 	}
@@ -255,12 +266,12 @@ func (v *Verifier) store(addr string, res Result, now time.Time) {
 const maxCacheEntries = 10000
 
 func (v *Verifier) evictLocked(now time.Time) {
-	maps.DeleteFunc(v.results, func(_ string, e cachedResult) bool { return now.Sub(e.at) > v.cfg.CacheTTL })
+	maps.DeleteFunc(v.results, func(_ resultKey, e cachedResult) bool { return now.Sub(e.at) > v.cfg.CacheTTL })
 
 	// Still oversized after dropping the stale entries: clear it
 	// rather than grow without bound.
 	if len(v.results) > maxCacheEntries {
-		v.results = map[string]cachedResult{}
+		v.results = map[resultKey]cachedResult{}
 	}
 
 	maps.DeleteFunc(v.mxAnswer, func(_ string, e cachedMX) bool { return now.Sub(e.at) > v.cfg.MXCacheTTL })

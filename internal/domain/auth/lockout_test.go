@@ -4,25 +4,29 @@ package auth
 
 import "testing"
 
-// An address is under the lock only once it has itself failed a
-// password for that account.
+// An address is under the lock only while an attempt of its own for that
+// account stands against it, and a right password takes the attempt back.
 func TestTheLockIsHeldAgainstTheAddressesThatEarnedIt(t *testing.T) {
 	h := &Handler{}
-	if h.failedFrom("u1", "203.0.113.5") {
+	if !h.chargeAddress("u1", "203.0.113.5") {
 		t.Fatal("an address that never failed is under the lock")
 	}
 
-	h.chargeAddress("u1", "203.0.113.5")
-	if !h.failedFrom("u1", "203.0.113.5") {
+	if h.chargeAddress("u1", "203.0.113.5") {
 		t.Error("the address that failed is not under the lock")
 	}
 
-	if h.failedFrom("u1", "198.51.100.7") {
+	if !h.chargeAddress("u1", "198.51.100.7") {
 		t.Error("another address is under a lock it did not earn")
 	}
 
-	if h.failedFrom("u2", "203.0.113.5") {
+	if !h.chargeAddress("u2", "203.0.113.5") {
 		t.Error("the same address is under a lock for another account")
+	}
+
+	h.refundAddress("u1", "203.0.113.5")
+	if !h.chargeAddress("u1", "203.0.113.5") {
+		t.Error("an address is under the lock after its attempt was taken back")
 	}
 }
 
@@ -32,16 +36,12 @@ func TestTheLockIsHeldAgainstTheAddressesThatEarnedIt(t *testing.T) {
 func TestTheLockCannotBeWalkedPastByRotatingAddresses(t *testing.T) {
 	h := &Handler{}
 	h.chargeAddress("u1", "2001:db8:1:2::1")
-	if !h.failedFrom("u1", "2001:db8:1:2:ffff::9") {
+	if h.chargeAddress("u1", "2001:db8:1:2:ffff::9") {
 		t.Error("another address in the same /64 is not under the lock")
 	}
 
-	if h.failedFrom("u1", "2001:db8:1:3::1") {
+	if !h.chargeAddress("u1", "2001:db8:1:3::1") {
 		t.Error("the next /64 is under a lock it did not earn")
-	}
-
-	if !h.failedFrom("u1", "2001:db8:1:2::1") || addressKey("::ffff:203.0.113.5") != "203.0.113.5" {
-		t.Error("addresses are not keyed the way they were charged")
 	}
 
 	for i := range loginMaxFailures {

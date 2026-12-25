@@ -46,6 +46,7 @@ func permApp(project bool, perms permission.Set, sandboxKey bool) *fiber.App {
 	tpl.Get("/", permRead, ok)
 	tpl.Post("/", permWrite, ok)
 	tpl.Delete("/", permDelete, ok)
+	tpl.Post("/send-test", permWrite, permAlso(permission.ResourceEmails, permission.ActionWrite), ok)
 
 	send := app.Group("/send", permOnSending())
 	send.Post("/", permWrite, ok)
@@ -68,6 +69,9 @@ func TestThePermissionGatesAnswerFromTheSet(t *testing.T) {
 	emails := permission.NewSet(
 		permission.Of(permission.ResourceEmails, permission.ActionRead),
 		permission.Of(permission.ResourceEmails, permission.ActionWrite))
+	both := permission.NewSet(
+		permission.Of(permission.ResourceTemplates, permission.ActionWrite),
+		permission.Of(permission.ResourceEmails, permission.ActionWrite))
 
 	cases := []struct {
 		name         string
@@ -83,6 +87,10 @@ func TestThePermissionGatesAnswerFromTheSet(t *testing.T) {
 		{"read does not write", true, read, false, "POST", "/templates", 403},
 		{"write writes", true, write, false, "POST", "/templates", 204},
 		{"write does not delete", true, write, false, "DELETE", "/templates", 403},
+
+		{"templates alone send no test", true, write, false, "POST", "/templates/send-test", 403},
+		{"emails alone send no test", true, emails, false, "POST", "/templates/send-test", 403},
+		{"both send a test", true, both, false, "POST", "/templates/send-test", 204},
 
 		{"a sandbox key sends on sandbox:write", true, sandbox, true, "POST", "/send", 204},
 		{"a sandbox key is not judged on emails", true, emails, true, "POST", "/send", 403},

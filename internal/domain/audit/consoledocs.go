@@ -30,7 +30,8 @@ func ConsoleDocs() []apidoc.Route {
 				"`from` and `to` are optional and take a date (2026-08-01) or an " +
 				"RFC 3339 timestamp - a bare date for `to` includes that whole day, " +
 				"an explicit timestamp is an exclusive bound. Newest first, capped, " +
-				"and `truncated` says whether the cap was reached.",
+				"and `truncated` says whether the cap was reached. The cap is 50000 " +
+				"events or 16 MiB of recorded text, whichever comes first.",
 			Query:     []apidoc.Param{{Name: "from", Description: "A date (2026-08-01) or an RFC 3339 timestamp, inclusive."}, {Name: "to", Description: "A date, which includes that whole day, or an RFC 3339 timestamp, exclusive."}},
 			Responses: []apidoc.Response{apidoc.OK("The result.", ExportResponse{})},
 		},

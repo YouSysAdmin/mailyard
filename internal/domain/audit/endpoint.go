@@ -9,6 +9,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/yousysadmin/mailyard/internal/core/env"
+	"github.com/yousysadmin/mailyard/internal/core/exportgate"
 	"github.com/yousysadmin/mailyard/internal/core/paging"
 	"github.com/yousysadmin/mailyard/internal/core/response"
 	"github.com/yousysadmin/mailyard/internal/core/store"
@@ -136,12 +137,19 @@ func (h *Handler) ProjectLogExport(c fiber.Ctx) error {
 		return resp
 	}
 
-	events, err := h.Runtime.Store.Audit.ExportProject(c.Context(), rc.Project.ID, from, to, exportCap+1)
+	release, err := h.Runtime.Exports.Enter(rc.Project.ID)
 	if err != nil {
+		return exportgate.Refuse(c, err)
+	}
+
+	events, cut, err := h.Runtime.Store.Audit.ExportProject(c.Context(), rc.Project.ID, from, to, exportCap+1)
+	if err != nil {
+		release()
+
 		return response.Internal(c, err)
 	}
 
-	return exported(c, events, from, to)
+	return exported(c, events, cut, from, to, release)
 }
 
 // SecurityLogExport is the same for account activity, with the same
@@ -154,47 +162,55 @@ func (h *Handler) SecurityLogExport(c fiber.Ctx) error {
 		return resp
 	}
 
+	actorID := ""
+	if rc != nil && rc.User != nil {
+		actorID = rc.User.ID
+	}
+
+	release, err := h.Runtime.Exports.Enter("account:" + actorID)
+	if err != nil {
+		return exportgate.Refuse(c, err)
+	}
+
 	var (
 		events []*amodel.Event
-		err    error
+		cut    bool
 	)
 	if rc != nil && rc.User != nil && rc.User.IsAdmin() && c.Query("all") == "true" {
-		events, err = h.Runtime.Store.Audit.ExportSecurity(c.Context(), from, to, exportCap+1)
+		events, cut, err = h.Runtime.Store.Audit.ExportSecurity(c.Context(), from, to, exportCap+1)
 	} else {
-		actorID := ""
-		if rc != nil && rc.User != nil {
-			actorID = rc.User.ID
-		}
-
-		events, err = h.Runtime.Store.Audit.ExportForActor(c.Context(), actorID, from, to, exportCap+1)
+		events, cut, err = h.Runtime.Store.Audit.ExportForActor(c.Context(), actorID, from, to, exportCap+1)
 	}
 
 	if err != nil {
+		release()
+
 		return response.Internal(c, err)
 	}
 
-	return exported(c, events, from, to)
+	return exported(c, events, cut, from, to, release)
 }
 
 // exported trims to the cap and says whether it had to.
 //
 // The store is asked for cap+1 rows, which is how "there was more" is
 // known without a COUNT over a table that grows per request - the same
-// trick keyset paging uses to answer "is there another page".
-func exported(c fiber.Ctx, events []*amodel.Event, from, to time.Time) error {
-	truncated := len(events) > exportCap
-	if truncated {
+// trick keyset paging uses to answer "is there another page". cut is the
+// store's own word for having stopped at the size of the text.
+func exported(c fiber.Ctx, events []*amodel.Event, cut bool, from, to time.Time, release func()) error {
+	truncated := cut || len(events) > exportCap
+	if len(events) > exportCap {
 		events = events[:exportCap]
 	}
 
-	return response.Success(c, ExportResponse{
+	return exportgate.SendJSON(c, ExportResponse{
 		Events:    orEmpty(events),
 		From:      from,
 		To:        to,
 		Count:     len(events),
 		Truncated: truncated,
 		Cap:       exportCap,
-	})
+	}, release)
 }
 
 // exportWindow reads the optional from/to bounds.

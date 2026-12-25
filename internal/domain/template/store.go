@@ -126,6 +126,12 @@ func (s *Store) List(ctx context.Context, projID string) ([]*tmodel.Template, er
 	return out, rows.Err()
 }
 
+// ListIDs returns the ids of projID's templates in the order of List, at most
+// limit of them.
+func (s *Store) ListIDs(ctx context.Context, projID string, limit int) ([]string, error) {
+	return s.QueryIDs(ctx, `SELECT id FROM templates WHERE project_id = ? ORDER BY name ASC, id ASC LIMIT ?`, projID, limit)
+}
+
 // Put inserts the template, or updates the row when its id already
 // exists. It never writes active_version_id, which SetActiveVersion
 // and Create own: a caller holding a row read before an activation

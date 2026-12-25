@@ -37,8 +37,8 @@ func TestLogoutJudgesABearerBeforeTheCookie(t *testing.T) {
 	sessions := session.NewStore(db)
 	sess := &sessmodel.Session{ID: "1ce81574-b36f-4f3e-8e6e-dabcaaf8f5c2", UserID: u.ID,
 		ExpiresAt: time.Now().Add(time.Hour)}
-	if err := sessions.Put(t.Context(), sess); err != nil {
-		t.Fatal(err)
+	if opened, err := sessions.Open(t.Context(), sess, u); err != nil || !opened {
+		t.Fatalf("open session: %v, %v", opened, err)
 	}
 
 	rt := &env.Runtime{Config: &env.Config{}, Store: &store.Store{Session: sessions, User: users}}

@@ -40,6 +40,7 @@ const emit = defineEmits<{
   (e: 'approve', node: RelayNode): void
   (e: 'suspend', node: RelayNode): void
   (e: 'remove', node: RelayNode): void
+  (e: 'lift', node: RelayNode): void
 }>()
 
 /** The exact stamp behind a relative one, for the title attribute. */
@@ -48,9 +49,23 @@ function exact(at?: string): string {
 }
 
 function mayApprove(node: RelayNode): boolean {
-  if (node.status === 'enabled') return false
+  if (node.status === 'enabled' || node.platform_suspended_at) return false
 
   return !(props.showsOtherProjects && node.project_id)
+}
+
+// The platform may suspend a project's node whatever the project made of
+// it, or the project could put a node it stopped itself back into use.
+function maySuspend(node: RelayNode): boolean {
+  if (node.platform_suspended_at) return false
+
+  return node.status === 'enabled' || Boolean(props.showsOtherProjects && node.project_id)
+}
+
+// The project cannot remove a node the platform suspended, the platform
+// can.
+function mayRemove(node: RelayNode): boolean {
+  return Boolean(props.showsOtherProjects) || !node.platform_suspended_at
 }
 </script>
 
@@ -99,6 +114,13 @@ function mayApprove(node: RelayNode): boolean {
               }"
               >{{ node.status }}</span
             >
+            <span
+              v-if="node.platform_suspended_at"
+              class="badge badge-danger"
+              :title="formatDate(node.platform_suspended_at)"
+            >
+              suspended by the platform
+            </span>
             <!-- Approved and dead is a real state, and the one worth
                  showing: delivery has already stopped using this node,
                  so a row saying only "enabled" would be lying. -->
@@ -137,7 +159,7 @@ function mayApprove(node: RelayNode): boolean {
               Approve
             </button>
             <button
-              v-else-if="canEdit && node.status === 'enabled'"
+              v-else-if="canEdit && maySuspend(node)"
               class="btn btn-sm"
               :disabled="busy === node.id"
               @click="emit('suspend', node)"
@@ -145,7 +167,15 @@ function mayApprove(node: RelayNode): boolean {
               Suspend
             </button>
             <button
-              v-if="canDelete"
+              v-else-if="canEdit && showsOtherProjects && node.platform_suspended_at"
+              class="btn btn-sm"
+              :disabled="busy === node.id"
+              @click="emit('lift', node)"
+            >
+              Lift suspension
+            </button>
+            <button
+              v-if="canDelete && mayRemove(node)"
               class="btn btn-sm btn-danger"
               :disabled="busy === node.id"
               @click="emit('remove', node)"

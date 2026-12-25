@@ -46,7 +46,8 @@ curl -X POST http://localhost:3000/api/v1/subscribers/import \
 ```
 
 Only `email` is required per row. `status` must be one of `subscribed`, `unsubscribed`, `bounced` or `complained`,
-`timezone` an IANA zone name such as `Europe/London`, and `custom_fields` holds at most 50 keys. Each row is checked on
+`timezone` an IANA zone name such as `Europe/London`, and `custom_fields` holds at most 50 keys and 16 KiB of JSON,
+counted on the result of laying the row over what the subscriber has. Each row is checked on
 its own, and a row that fails is reported in the response rather than refusing the call. Addresses are trimmed and lowercased on the way in, so `Alice@Example.com ` and
 `alice@example.com` are one subscriber rather than two.
 

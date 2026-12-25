@@ -48,6 +48,16 @@ const { capture, clear } = useFieldErrors()
 const isNode = computed(() => !!server.value?.node_id)
 const dials = computed(() => !isNode.value && (server.value?.provider || 'smtp') === 'smtp')
 
+// The server refuses to send the stored password to another address, so
+// it is asked for again. Only the server knows whether there is one.
+const addressChanged = computed(
+  () =>
+    !!server.value &&
+    dials.value &&
+    (form.value.host.trim().toLowerCase() !== server.value.host.toLowerCase() ||
+      form.value.port !== server.value.port),
+)
+
 function fillForm(s: SMTPServer) {
   form.value = {
     name: s.name,
@@ -98,7 +108,8 @@ async function save() {
     payload.encryption = form.value.encryption
   }
   if (!isNode.value) payload.username = form.value.username.trim()
-  // An omitted password keeps the stored one.
+  // An omitted password keeps the stored one, unless the host or port
+  // changed.
   if (form.value.password !== '') {
     payload.password = form.value.password
   }
@@ -333,13 +344,20 @@ onMounted(fetchServer)
                 :disabled="!projStore.can('smtp:write')"
               />
             </FormField>
-            <FormField v-if="!isNode" label="Password" field="password">
+            <FormField
+              v-if="!isNode"
+              label="Password"
+              field="password"
+              :hint="
+                addressChanged ? 'The host or port changed, so enter the password again.' : undefined
+              "
+            >
               <input
                 v-model="form.password"
                 type="password"
                 class="form-input"
                 autocomplete="new-password"
-                placeholder="Leave blank to keep current"
+                :placeholder="addressChanged ? '' : 'Leave blank to keep current'"
                 :disabled="!projStore.can('smtp:write')"
               />
             </FormField>

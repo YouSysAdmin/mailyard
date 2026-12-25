@@ -122,11 +122,11 @@ func TestALockoutThatCannotBeReadIsNotOpen(t *testing.T) {
 	s := NewStore(db)
 	_ = db.Close()
 
-	if _, err := s.TOTPLockedUntil(t.Context(), ids.New()); err == nil {
-		t.Error("TOTPLockedUntil answered not locked on a dead database")
+	if reserved, _, err := s.ReserveTOTPAttempt(t.Context(), ids.New(), 5, time.Minute); err == nil || reserved {
+		t.Error("ReserveTOTPAttempt admitted an attempt on a dead database")
 	}
 
-	if _, err := s.LoginLockedUntil(t.Context(), ids.New()); err == nil {
-		t.Error("LoginLockedUntil answered not locked on a dead database")
+	if reserved, _, err := s.ReserveLoginAttempt(t.Context(), ids.New(), 5, time.Minute); err == nil || reserved {
+		t.Error("ReserveLoginAttempt admitted an attempt on a dead database")
 	}
 }

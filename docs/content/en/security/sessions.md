@@ -25,7 +25,12 @@ signing yourself out everywhere is a legitimate thing to want.
 | Signing out                              | That one session                           |
 | Changing the password                    | Every OTHER session, the current one stays |
 | Completing a password reset              | Every session for the account              |
+| Turning two-factor auth on or off        | Every OTHER session, the current one stays |
+| An administrator unlinking an identity   | Every session for the account              |
 | Expiry (`auth.session_ttl`, default 12h) | The token and the row both lapse           |
+
+A sign-in still in flight when the password, the second factor or the disabled flag changes is refused, so it does not
+leave a session behind the change.
 
 ## Revocation timing
 

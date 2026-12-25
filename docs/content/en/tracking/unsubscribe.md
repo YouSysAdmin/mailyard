@@ -50,6 +50,11 @@ The token encodes what is being unsubscribed, and the two kinds cannot be swappe
 
 Neither token expires. An unsubscribe link in a message already delivered has to keep working.
 
+A campaign message keeps the address it was sent to, so the link still finds the person when their subscriber was
+deleted and the same address added again. When there is nobody to opt out - the address is not in the project any more,
+it was [erased](/docs/data/data-deletion), or the choice was one list and that list is gone - the page says the
+unsubscribe could not be recorded and answers `404`. It never confirms an opt-out that was not written down.
+
 ### What a campaign unsubscribe does
 
 A person pressing Unsubscribe in their mail client is saying stop, not "stop this one list". So the one-click `POST`

@@ -15,6 +15,8 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/ids"
 
 	"github.com/yousysadmin/mailyard/internal/core/env"
+	"github.com/yousysadmin/mailyard/internal/core/paging"
+	"github.com/yousysadmin/mailyard/internal/core/quota"
 	"github.com/yousysadmin/mailyard/internal/core/response"
 	"github.com/yousysadmin/mailyard/internal/core/validation"
 	"github.com/yousysadmin/mailyard/internal/database"
@@ -50,25 +52,63 @@ func (s *Store) Get(ctx context.Context, projID, id string) (*ssmodel.Stylesheet
 	return sh, err
 }
 
-// List returns every stylesheet in projID.
-func (s *Store) List(ctx context.Context, projID string) ([]*ssmodel.Stylesheet, error) {
-	rows, err := s.Query(ctx, sheetSelect+` WHERE project_id = ? ORDER BY name ASC`, projID)
+// ListIDs returns the ids of projID's stylesheets by name, at most limit
+// of them.
+func (s *Store) ListIDs(ctx context.Context, projID string, limit int) ([]string, error) {
+	return s.QueryIDs(ctx, `SELECT id FROM stylesheets WHERE project_id = ? ORDER BY name ASC, id ASC LIMIT ?`, projID, limit)
+}
+
+// Count returns how many stylesheets projID holds.
+func (s *Store) Count(ctx context.Context, projID string) (int, error) {
+	var n int
+	err := s.QueryRow(ctx, `SELECT COUNT(*) FROM stylesheets WHERE project_id = ?`, projID).Scan(&n)
+
+	return n, err
+}
+
+// Find returns a window of projID's stylesheets by name, everything
+// past offset when limit is zero, with the count of all of them.
+//
+// The window ends early once the CSS before a row reaches maxBytes. The
+// sizes are summed by Postgres, which knows them without reading the
+// text, so a row past the bound is never sent.
+func (s *Store) Find(ctx context.Context, projID string, limit, offset, maxBytes int) ([]*ssmodel.Stylesheet, int, error) {
+	total, err := s.Count(ctx, projID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
+	}
+
+	rows, err := s.Query(ctx, `
+        SELECT id, project_id, name, css, created_at, updated_at
+        FROM (
+            SELECT page.*,
+                   SUM(octet_length(css)) OVER (ORDER BY name ASC, id ASC) - octet_length(css) AS before
+            FROM (
+                SELECT id, project_id, name, css, created_at, updated_at
+                FROM stylesheets
+                WHERE project_id = ?
+                ORDER BY name ASC, id ASC
+                LIMIT NULLIF(?::bigint, 0) OFFSET ?
+            ) page
+        ) sized
+        WHERE before < ?
+        ORDER BY name ASC, id ASC`, projID, limit, offset, maxBytes)
+	if err != nil {
+		return nil, 0, err
 	}
 
 	defer func() { _ = rows.Close() }()
-	var out []*ssmodel.Stylesheet
+	out := []*ssmodel.Stylesheet{}
 	for rows.Next() {
 		sh, err := scanSheet(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 
 		out = append(out, sh)
 	}
 
-	return out, rows.Err()
+	return out, total, rows.Err()
 }
 
 // Put inserts the stylesheet, or updates the row when its id already
@@ -116,19 +156,21 @@ type Handler struct {
 	Runtime *env.Runtime
 }
 
+// maxListBytes is how much CSS one answer of the list carries before it
+// ends early. More than one stylesheet can be, and far more than a
+// project's stylesheets usually come to together.
+const maxListBytes = 2 << 20
+
 // List serves GET /api/v1/stylesheets.
 func (h *Handler) List(c fiber.Ctx) error {
 	rc := domain.GetRequestContext(c)
-	sheets, err := h.Runtime.Store.Stylesheet.List(c.Context(), rc.Project.ID)
+	pg := paging.Optional(c)
+	sheets, total, err := h.Runtime.Store.Stylesheet.Find(c.Context(), rc.Project.ID, pg.Limit, pg.Offset, maxListBytes)
 	if err != nil {
 		return response.Internal(c, err)
 	}
 
-	if sheets == nil {
-		sheets = []*ssmodel.Stylesheet{}
-	}
-
-	return response.Success(c, ListResponse{Stylesheets: sheets})
+	return response.Success(c, ListResponse{Stylesheets: sheets, Total: total})
 }
 
 // Get serves GET /api/v1/stylesheets/:id.
@@ -153,6 +195,17 @@ func (h *Handler) Create(c fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
+
+	release, err := quota.HoldStylesheets(c.Context(), h.Runtime.Store, rc.Project.ID, 1)
+	if err != nil {
+		if qe, ok := errors.AsType[*quota.Error](err); ok {
+			return response.TooManyRequests(c, qe.Error())
+		}
+
+		return response.Internal(c, err)
+	}
+
+	defer release()
 
 	sh := &ssmodel.Stylesheet{
 		ID:        ids.New(),

@@ -4,6 +4,7 @@ package inbound
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"net/smtp"
@@ -47,15 +48,19 @@ func (f *fakeDomains) GetVerifiedCovering(_ context.Context, name string) (*dmod
 func (f *fakeDomains) GetVerifiedCoveringFor(context.Context, string, string) (*dmodel.Domain, error) {
 	return nil, nil
 }
-func (f *fakeDomains) ZoneTakenByAnother(context.Context, string, string) (bool, error) {
-	return false, nil
+func (f *fakeDomains) ZoneHolders(context.Context, string, string) ([]*dmodel.Domain, error) {
+	return nil, nil
 }
+
+func (f *fakeDomains) VerifyOwned(context.Context, *dmodel.Domain, []*dmodel.Domain) ([]*dmodel.Domain, error) {
+	return nil, nil
+}
+
 func (f *fakeDomains) GetByNameIn(context.Context, string, string) (*dmodel.Domain, error) {
 	return nil, nil
 }
 
-func (f *fakeDomains) DropStaleClaims(context.Context, string, string) (int64, error) { return 0, nil }
-func (f *fakeDomains) List(context.Context, string) ([]*dmodel.Domain, error)         { return nil, nil }
+func (f *fakeDomains) List(context.Context, string) ([]*dmodel.Domain, error) { return nil, nil }
 func (f *fakeDomains) VerifiedNames(context.Context) ([]string, error) {
 	if f.verified == nil {
 		return nil, nil
@@ -70,10 +75,7 @@ func (f *fakeDomains) VerifiedNamesIn(_ context.Context, projID string) ([]strin
 
 	return []string{f.verified.Domain}, nil
 }
-func (f *fakeDomains) Put(context.Context, *dmodel.Domain) error { return nil }
-func (f *fakeDomains) SetVerified(context.Context, string, string, bool, time.Time) error {
-	return nil
-}
+func (f *fakeDomains) Put(context.Context, *dmodel.Domain) error    { return nil }
 func (f *fakeDomains) Delete(context.Context, string, string) error { return nil }
 func (f *fakeDomains) Count(context.Context, string) (int, error)   { return 0, nil }
 func (f *fakeDomains) Grant(context.Context, *dmodel.Grant) error   { return nil }
@@ -393,5 +395,48 @@ func TestAnArrivalIsPublishedOnTheEventStream(t *testing.T) {
 	if len(published) != 1 || published[0].Type != eventbus.TypeInboundReceived ||
 		published[0].ProjectID != "proj-1" {
 		t.Fatalf("published = %+v, want one email.inbound.received for proj-1", published)
+	}
+}
+
+// With the refusal on, a From nobody can read is refused, and the row
+// says why. With it off the message is stored as before. No case asks
+// DNS anything.
+func TestAnUnreadableFromIsRefusedOnlyWhenAskedTo(t *testing.T) {
+	d := &dmodel.Domain{ID: "dom-1", ProjectID: "proj-1", Domain: "in.example.com", Verified: true}
+	for _, reject := range []bool{true, false} {
+		rows := &fakeInbound{}
+		svc := &Service{
+			Inbound: rows, Suppressions: &fakeSuppressions{},
+			RejectOnDMARCFail: reject, Log: slog.New(slog.DiscardHandler),
+		}
+
+		_, err := svc.Ingest(t.Context(), d, "", []string{"support@in.example.com"},
+			[]byte("From: Bank <\r\nSubject: x\r\n\r\nhi\r\n"), Conn{})
+		if errors.Is(err, ErrDMARCFail) != reject || len(rows.rows) != 1 {
+			t.Fatalf("reject=%v: %v with %d rows", reject, err, len(rows.rows))
+		}
+
+		if reject && !strings.Contains(rows.rows[0].ErrorMessage, "could not be read") {
+			t.Errorf("the refusal says %q", rows.rows[0].ErrorMessage)
+		}
+	}
+}
+
+// The verdict in the stored headers is ours alone, however the sender
+// spelled the name of its own.
+func TestASuppliedVerdictIsReplacedInAnySpelling(t *testing.T) {
+	rows := &fakeInbound{}
+	svc := &Service{Inbound: rows, Suppressions: &fakeSuppressions{}, Log: slog.New(slog.DiscardHandler)}
+	d := &dmodel.Domain{ID: "dom-1", ProjectID: "proj-1", Domain: "in.example.com", Verified: true}
+	raw := "Authentication-Results : mx; dmarc=pass header.from=bank.example\r\nReturn-Path\t: <ceo@bank.example>\r\n" +
+		"Subject: x\r\n\r\nhi\r\n"
+	if _, err := svc.Ingest(t.Context(), d, "", []string{"support@in.example.com"}, []byte(raw), Conn{}); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, value := range rows.rows[0].Headers {
+		if strings.Contains(value, "bank.example") {
+			t.Errorf("%q: %q was kept from the sender", name, value)
+		}
 	}
 }

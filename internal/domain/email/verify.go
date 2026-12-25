@@ -13,7 +13,8 @@ import (
 
 // Verify judges whether an address is worth sending to.
 //
-// The intrinsic checks come from the shared verifier (and its cache).
+// The intrinsic checks come from the shared verifier, whose cached
+// results are kept per project.
 // The two per-project facts - suppressed, previously bounced - are
 // re-read on every call and layered on top, so a cached verdict can
 // never claim an address is fine seconds after you suppressed it.
@@ -29,7 +30,7 @@ func (h *Handler) Verify(c fiber.Ctx) error {
 		return resp
 	}
 
-	res := h.Runtime.Verifier.Check(c.Context(), in.Email, fiber.Query[bool](c, "fresh", false))
+	res := h.Runtime.Verifier.Check(c.Context(), rc.Project.ID, in.Email, fiber.Query[bool](c, "fresh", false))
 
 	suppressed, err := h.Runtime.Store.Suppression.IsSuppressed(c.Context(), rc.Project.ID, res.Email)
 	if err != nil {

@@ -13,7 +13,7 @@ import "github.com/yousysadmin/mailyard/internal/core/apidoc"
 // Edit the summaries and descriptions freely - they are the half a
 // generator cannot know.
 //
-// The first nine entries are the console-facing routes, the last six
+// The first ten entries are the console-facing routes, the last six
 // are what a NODE calls under /api/relay-nodes. The node-facing routes
 // are mounted only when relay_nodes.enabled is set, so a document from
 // an installation with it off describes six routes that answer 404 -
@@ -31,7 +31,7 @@ func ConsoleDocs() []apidoc.Route {
 			Method:      "DELETE",
 			Path:        "/my/relay-nodes/:id",
 			Summary:     "Delete mine",
-			Description: "Needs the `smtp:delete` permission.",
+			Description: "Needs the `smtp:delete` permission. Answers 403 while a platform administrator has the node suspended.",
 			PathParams:  []apidoc.Param{{Name: "id"}},
 			Responses:   []apidoc.Response{apidoc.NoContent},
 		},
@@ -39,7 +39,7 @@ func ConsoleDocs() []apidoc.Route {
 			Method:      "POST",
 			Path:        "/my/relay-nodes/:id/approve",
 			Summary:     "Approve mine",
-			Description: "Needs the `smtp:write` permission.",
+			Description: "Needs the `smtp:write` permission. Answers 403 while a platform administrator has the node suspended.",
 			PathParams:  []apidoc.Param{{Name: "id"}},
 			Responses:   []apidoc.Response{apidoc.OK("The result.", StatusResponse{})},
 		},
@@ -97,9 +97,17 @@ func ConsoleDocs() []apidoc.Route {
 			Method:      "POST",
 			Path:        "/relay-nodes/:id/suspend",
 			Summary:     "Suspend",
-			Description: "Platform admin.",
+			Description: "Platform admin. A project's node is suspended apart from the project's own status, so the project cannot approve or remove it until the suspension is lifted.",
 			PathParams:  []apidoc.Param{{Name: "id"}},
 			Responses:   []apidoc.Response{apidoc.OK("The result.", StatusResponse{})},
+		},
+		{
+			Method:      "POST",
+			Path:        "/relay-nodes/:id/lift-suspension",
+			Summary:     "Lift a platform suspension",
+			Description: "Platform admin. Takes back the platform's suspension of a project's node and nothing else: the node returns to the status its project left it in. A platform node is put back with approve instead, and answers 400 here.",
+			PathParams:  []apidoc.Param{{Name: "id"}},
+			Responses:   []apidoc.Response{apidoc.OK("The status the node returned to.", StatusResponse{}), apidoc.BadRequest},
 		},
 		{
 			Method:      "POST",

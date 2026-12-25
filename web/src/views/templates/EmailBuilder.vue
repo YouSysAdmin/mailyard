@@ -13,7 +13,7 @@
 // switching back is not offered.
 import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
-import grapesjs, { type Editor, type PropertySelect } from 'grapesjs'
+import grapesjs, { type Editor, type ParsedNode, type PropertySelect } from 'grapesjs'
 import newsletterPreset from 'grapesjs-preset-newsletter'
 import 'grapesjs/dist/css/grapes.min.css'
 import { templatesApi, type TemplateAsset } from '../../api/templates'
@@ -157,6 +157,21 @@ async function loadAssets() {
   }
 }
 
+/**
+ * Removes the attributes GrapesJS reads as component settings.
+ *
+ * It applies data-gjs-* after its own script filter has run, so stored
+ * markup could name a script component and run it on this origin. The
+ * builder never writes these attributes when it saves.
+ */
+function dropModelAttributes(node: ParsedNode) {
+  for (const name of Object.keys(node.attributes ?? {})) {
+    if (name.startsWith('data-gjs-')) delete node.attributes?.[name]
+  }
+
+  node.childNodes?.forEach(dropModelAttributes)
+}
+
 function startEditor(html: string) {
   if (!canvas.value) return
 
@@ -187,6 +202,10 @@ function startEditor(html: string) {
   })
 
   void loadAssets()
+
+  // Before anything is parsed, and for every later parse, the import
+  // dialog included.
+  editor.on('parse:html:root', ({ root }) => dropModelAttributes(root))
 
   if (html) editor.setComponents(html)
 

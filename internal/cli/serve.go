@@ -795,6 +795,7 @@ func bootstrapUser(ctx context.Context, rt *env.Runtime) error {
 		PasswordHash:  hash,
 		AccountType:   usermodel.AccountLocal,
 		EmailVerified: true,
+		EmailProven:   true,
 	}
 
 	// The count above is the cheap answer, this is the locked one.

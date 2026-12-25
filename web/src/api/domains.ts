@@ -80,7 +80,8 @@ export interface SharedDomain {
 
 export const domainsApi = {
   list: () => api.get<{ domains: InboundDomain[]; shared: SharedDomain[] }>('/domains/'),
-  // 409 when the name is already claimed by any project.
+  // 409 when this project already claimed the name. A name another
+  // project verified is refused by verify, not here.
   create: (domain: string) => api.post<DomainPayload>('/domains/', { domain }),
   get: (id: string) => api.get<DomainPayload>(`/domains/${id}`),
   // Runs a live DNS TXT check - the returned verified flag reflects

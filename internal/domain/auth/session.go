@@ -25,6 +25,10 @@ import (
 // client cannot store kilobytes per sign-in.
 const maxUserAgent = 400
 
+// credentialsChanged is the recorded reason of a sign-in startSession
+// refused.
+const credentialsChanged = "the account changed during the sign-in"
+
 // startSession mints a tracked session and its JWT, and sets the
 // cookie. Shared by password login and the OIDC callback so both
 // produce a revocable session with identical bookkeeping.
@@ -37,7 +41,12 @@ const maxUserAgent = 400
 // authProviderID records how the user authenticated, empty for a
 // local password login, and is what project SSO enforcement
 // compares against later.
-func (h *Handler) startSession(c fiber.Ctx, u *usermodel.User, authProviderID string) error {
+//
+// u is the row the sign-in was judged on. False means the account's
+// password, second factor or enabled state changed since it was read, so
+// what was proven no longer opens it: no session, no cookie, and the
+// caller refuses the sign-in.
+func (h *Handler) startSession(c fiber.Ctx, u *usermodel.User, authProviderID string) (bool, error) {
 	ttl := sessionTTL(h.Runtime)
 	now := time.Now().UTC()
 
@@ -58,8 +67,15 @@ func (h *Handler) startSession(c fiber.Ctx, u *usermodel.User, authProviderID st
 
 		AuthProviderID: authProviderID,
 	}
-	if err := h.Runtime.Store.Session.Put(c.Context(), sess); err != nil {
-		return err
+	opened, err := h.Runtime.Store.Session.Open(c.Context(), sess, u)
+	if err != nil {
+		return false, err
+	}
+
+	if !opened {
+		slog.Warn("auth: sign-in refused, the account changed while it was in flight", "user_id", u.ID)
+
+		return false, nil
 	}
 
 	tok, err := authenticator.CreateToken(
@@ -67,12 +83,12 @@ func (h *Handler) startSession(c fiber.Ctx, u *usermodel.User, authProviderID st
 		u.ID, u.Email, sess.ID, ttl,
 	)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	c.Cookie(buildSessionCookie(c, h.Runtime, tok, ttl))
 
-	return nil
+	return true, nil
 }
 
 // ListSessions returns the caller's active sign-ins, marking the one

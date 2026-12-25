@@ -5,7 +5,6 @@ package auth
 import (
 	"context"
 	"log/slog"
-	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -44,7 +43,7 @@ type Handler struct {
 	providersOnce sync.Once
 
 	// addressFailures remembers which addresses failed a password for
-	// which account inside the lockout window - see failedFrom.
+	// which account inside the lockout window - see chargeAddress.
 	// lockedAdmissions counts the fresh addresses a locked account has
 	// admitted - see admitWhileLocked.
 	addressFailures  *iplimit.Limiter
@@ -104,8 +103,18 @@ func (h *Handler) Login(c fiber.Ctx) error {
 	// address. The fresh addresses a locked account admits are capped
 	// in turn, or a guess spread over many addresses would never meet
 	// a lock at all.
+	//
+	// The attempt is counted, against the account and the address, before
+	// the password is evaluated and given back when it was right. Counted
+	// afterwards, a burst is evaluated whole.
 	ip := clientip.From(c)
-	if h.loginLocked(c.Context(), u.ID) && (h.failedFrom(u.ID, ip) || !h.admitWhileLocked(u.ID)) {
+	fresh := h.chargeAddress(u.ID, ip)
+	reserved, last := h.reservePassword(c.Context(), u.ID)
+	if !reserved && (!fresh || !h.admitWhileLocked(u.ID)) {
+		if fresh {
+			h.refundAddress(u.ID, ip)
+		}
+
 		_ = authenticator.VerifyDummyPassword(in.Password)
 		h.recordLoginFailure(c, u, in.Email, "account locked")
 
@@ -114,10 +123,15 @@ func (h *Handler) Login(c fiber.Ctx) error {
 
 	if !authenticator.VerifyPassword(u.PasswordHash, in.Password) {
 		h.recordLoginFailure(c, u, in.Email, "wrong password")
-		h.recordPasswordFailure(c.Context(), u.ID)
-		h.chargeAddress(u.ID, ip)
+		if last {
+			warnPasswordLocked(u.ID)
+		}
 
 		return refuseLogin(c, start)
+	}
+
+	if fresh {
+		h.refundAddress(u.ID, ip)
 	}
 
 	h.clearPasswordFailures(c.Context(), u.ID)
@@ -153,8 +167,15 @@ func (h *Handler) Login(c fiber.Ctx) error {
 		}
 	}
 
-	if err := h.startSession(c, u, ""); err != nil {
+	opened, err := h.startSession(c, u, "")
+	if err != nil {
 		return response.Internal(c, err)
+	}
+
+	if !opened {
+		h.recordLoginFailure(c, u, in.Email, credentialsChanged)
+
+		return refuseLogin(c, start)
 	}
 
 	if err := h.Runtime.Store.User.TouchLastLogin(c.Context(), u.Email); err != nil {
@@ -209,7 +230,8 @@ func (h *Handler) Register(c fiber.Ctx) error {
 	// Verification is possible only when the install can send mail.
 	// Without system mail the account is live immediately - the old
 	// behavior - because a gate nobody can pass is a lockout, not a
-	// check.
+	// check. Its address is unproven all the same, so no identity
+	// provider sign-in is linked to it.
 	needsVerify := h.Runtime.SystemMail.Enabled()
 	u := &usermodel.User{
 		ID:            ids.New(),
@@ -248,8 +270,13 @@ func (h *Handler) Register(c fiber.Ctx) error {
 
 	// Sign the account in right away. The form collected the password
 	// seconds ago - bouncing to the login page to retype it would be pure ceremony.
-	if err := h.startSession(c, u, ""); err != nil {
+	opened, err := h.startSession(c, u, "")
+	if err != nil {
 		return response.Internal(c, err)
+	}
+
+	if !opened {
+		return response.Unauthorized(c, "the account was changed while it was being created, sign in to continue")
 	}
 
 	if err := h.Runtime.Store.User.TouchLastLogin(c.Context(), u.Email); err != nil {
@@ -336,51 +363,48 @@ const (
 	loginLockout     = 15 * time.Minute
 )
 
-// loginLocked reports whether the account is inside a password
-// lockout. A store error counts as locked: failing open here is what
-// the lockout exists to not do.
-func (h *Handler) loginLocked(ctx context.Context, userID string) bool {
-	until, err := h.Runtime.Store.User.LoginLockedUntil(ctx, userID)
+// reservePassword counts one password attempt on the account before it
+// is evaluated. reserved is false while the account is locked, last says
+// a wrong password to this attempt leaves it locked. A store error
+// counts as locked: failing open here is what the lockout exists to not
+// do.
+func (h *Handler) reservePassword(ctx context.Context, userID string) (reserved, last bool) {
+	reserved, last, err := h.Runtime.Store.User.ReserveLoginAttempt(ctx, userID, loginMaxFailures, loginLockout)
 	if err != nil {
-		slog.Error("auth: login lock read failed", "user_id", userID, "err", err)
+		slog.Error("auth: login attempt count failed", "user_id", userID, "err", err)
 
-		return true
+		return false, false
 	}
 
-	if until != nil && time.Now().Before(*until) {
-		slog.Warn("auth: login refused, account is locked", "user_id", userID, "until", until)
-
-		return true
+	if !reserved {
+		slog.Warn("auth: account is locked for sign-in", "user_id", userID)
 	}
 
-	return false
+	return reserved, last
 }
 
-// recordPasswordFailure counts one wrong password on the account.
-func (h *Handler) recordPasswordFailure(ctx context.Context, userID string) {
-	locked, err := h.Runtime.Store.User.RecordLoginFailure(ctx, userID, loginMaxFailures, loginLockout)
-	if err != nil {
-		slog.Error("auth: login failure count failed", "user_id", userID, "err", err)
-	}
-
-	if locked {
-		slog.Warn("auth: account locked after repeated wrong passwords",
-			"user_id", userID, "failures", loginMaxFailures, "for", loginLockout)
-	}
+// warnPasswordLocked logs the wrong password that locked the account.
+func warnPasswordLocked(userID string) {
+	slog.Warn("auth: account locked after repeated wrong passwords",
+		"user_id", userID, "failures", loginMaxFailures, "for", loginLockout)
 }
 
-// failedFrom reports whether ip has failed a password for the account
-// inside the lockout window. Per process, like every limiter here.
-func (h *Handler) failedFrom(userID, ip string) bool {
+// chargeAddress records one password attempt from ip for the account
+// and reports whether ip had none standing against it inside the lockout
+// window. A right password gives the charge back through refundAddress,
+// so what stays is the addresses that failed. Per process, like every
+// limiter here.
+func (h *Handler) chargeAddress(userID, ip string) bool {
 	h.limiters()
 
-	return h.addressFailures.Exceeded(userID + "|" + addressKey(ip))
+	return h.addressFailures.Allow(userID + "|" + clientip.Subscriber(ip))
 }
 
-// chargeAddress records one wrong password from ip for the account.
-func (h *Handler) chargeAddress(userID, ip string) {
+// refundAddress takes back a charge that chargeAddress reported true
+// for.
+func (h *Handler) refundAddress(userID, ip string) {
 	h.limiters()
-	h.addressFailures.Allow(userID + "|" + addressKey(ip))
+	h.addressFailures.Refund(userID + "|" + clientip.Subscriber(ip))
 }
 
 // admitWhileLocked spends one of the fresh-address attempts a locked
@@ -398,28 +422,6 @@ func (h *Handler) limiters() {
 		h.addressFailures = iplimit.New(1, loginLockout)
 		h.lockedAdmissions = iplimit.New(loginMaxFailures, loginLockout)
 	})
-}
-
-// addressKey is the unit an address is judged as: an IPv4 address
-// itself, an IPv6 one by its /64, which is what one subscriber is
-// handed and can rotate through freely.
-func addressKey(ip string) string {
-	addr, err := netip.ParseAddr(ip)
-	if err != nil {
-		return ip
-	}
-
-	addr = addr.Unmap()
-	if addr.Is4() {
-		return addr.String()
-	}
-
-	p, err := addr.Prefix(64)
-	if err != nil {
-		return ip
-	}
-
-	return p.String()
 }
 
 // loginFailureFloor is the least time a refused sign-in takes. A known
@@ -443,14 +445,17 @@ func refuseLogin(c fiber.Ctx, start time.Time) error {
 // account is refused without the password being looked at. locked says
 // the refusal came from the lock rather than the password.
 func (h *Handler) checkReauth(ctx context.Context, u *usermodel.User, password string) (ok, locked bool) {
-	if h.loginLocked(ctx, u.ID) {
+	reserved, last := h.reservePassword(ctx, u.ID)
+	if !reserved {
 		_ = authenticator.VerifyDummyPassword(password)
 
 		return false, true
 	}
 
 	if !authenticator.VerifyPassword(u.PasswordHash, password) {
-		h.recordPasswordFailure(ctx, u.ID)
+		if last {
+			warnPasswordLocked(u.ID)
+		}
 
 		return false, false
 	}

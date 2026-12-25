@@ -27,12 +27,15 @@ import (
 	"net/mail"
 	"slices"
 	"strings"
+	"unicode"
 
 	"blitiri.com.ar/go/spf"
 	"github.com/emersion/go-msgauth/dmarc"
+	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 
 	"github.com/yousysadmin/mailyard/internal/core/dkim"
+	"github.com/yousysadmin/mailyard/internal/core/dnsname"
 )
 
 // Verdict values. These are the RFC 8601 result keywords, so they can
@@ -64,6 +67,12 @@ type Result struct {
 	// HeaderFrom is the From header domain DMARC was evaluated for.
 	HeaderFrom string `json:"header_from,omitempty"`
 
+	// PolicyIncomplete is set when the From header may show a domain
+	// whose policy was not looked up: it could not be read, a domain in
+	// it is no DNS name, or it lists more than maxAuthorDomains. Never
+	// set by DNS not answering.
+	PolicyIncomplete bool `json:"-"`
+
 	// Aligned reports whether anything the From domain vouches for
 	// actually passed, which is the question DMARC answers and the
 	// only one worth acting on.
@@ -71,11 +80,12 @@ type Result struct {
 }
 
 // Rejectable reports whether the domain owner asked for this message
-// to be refused. Only true for an explicit p=reject with no aligned
-// pass - quarantine is a filing instruction, not a refusal, and this
-// platform has no spam folder to file into.
+// to be refused: an explicit p=reject, or a From header that kept us
+// from asking every domain it shows, with no aligned pass. Quarantine
+// is a filing instruction, not a refusal, and this platform has no spam
+// folder to file into.
 func (r Result) Rejectable() bool {
-	return r.DMARCPolicy == "reject" && !r.Aligned
+	return (r.DMARCPolicy == "reject" || r.PolicyIncomplete) && !r.Aligned
 }
 
 // Config carries the resolvers, injected so the whole package is
@@ -112,9 +122,7 @@ func Verify(ctx context.Context, cfg Config, clientIP, envelopeFrom, heloName st
 		}
 	}
 
-	res.DMARC, res.DMARCPolicy, res.HeaderFrom, res.Aligned = checkDMARC(ctx, cfg, raw, res)
-
-	return res
+	return checkDMARC(ctx, cfg, raw, res)
 }
 
 // checkSPF evaluates the sending IP against the envelope sender's
@@ -159,7 +167,8 @@ func checkSPF(ctx context.Context, clientIP, envelopeFrom, heloName string) (res
 	}
 }
 
-// checkDMARC looks up the From domain's policy and decides alignment.
+// checkDMARC looks up the From domain's policy, decides alignment and
+// returns res with the DMARC fields filled in.
 //
 // Alignment, not merely "did something pass", is the whole point: SPF
 // passing for bounce.mailyard-service.example says nothing about a
@@ -167,73 +176,89 @@ func checkSPF(ctx context.Context, clientIP, envelopeFrom, heloName string) (res
 // in the From header - the one a human reads - is the domain that
 // vouched for the message.
 //
-// More than one author domain, a repeated From and a From net/mail
-// cannot read are never aligned: a reader may be shown any of them. The
-// strictest policy among the domains still applies (RFC 7489 6.6.1).
-func checkDMARC(ctx context.Context, cfg Config, raw []byte, res Result) (result, policy, fromDomain string, aligned bool) {
-	domains, wellFormed := authorDomains(raw)
+// More than one author domain, a header that may stand once and is
+// repeated or oddly spelled, and a From net/mail cannot read are never
+// aligned: a reader may be shown what nobody signed. The strictest
+// policy among the domains still applies (RFC 7489 6.6.1).
+func checkDMARC(ctx context.Context, cfg Config, raw []byte, res Result) Result {
+	domains, wellFormed, complete := authorDomains(raw)
+	res.PolicyIncomplete = !complete
 	if len(domains) == 0 {
-		return ResultPermError, "", "", false
+		res.DMARC = ResultPermError
+
+		return res
 	}
 
-	fromDomain = domains[0]
+	res.HeaderFrom = domains[0]
 	if !wellFormed || len(domains) > 1 {
-		policy, err := strictestPolicy(ctx, cfg, domains)
-		if err != nil {
-			return ResultTempError, "", fromDomain, false
+		res.PolicyIncomplete = res.PolicyIncomplete || len(domains) > maxAuthorDomains
+		res.DMARC = ResultPermError
+
+		var err error
+		if res.DMARCPolicy, err = strictestPolicy(ctx, cfg, domains); err != nil {
+			res.DMARC = ResultTempError
 		}
 
-		return ResultPermError, policy, fromDomain, false
+		return res
 	}
 
-	rec, policy, err := policyFor(ctx, cfg, fromDomain)
+	rec, policy, err := policyFor(ctx, cfg, res.HeaderFrom)
 	if err != nil {
-		return ResultTempError, "", fromDomain, false
+		res.DMARC = ResultTempError
+
+		return res
 	}
 
 	if rec == nil {
 		// No policy published. Nothing to align against and nothing the
 		// owner has asked for, so this is "none", not a failure.
-		return ResultNone, "", fromDomain, false
+		res.DMARC = ResultNone
+
+		return res
 	}
+
+	res.DMARCPolicy = policy
 
 	// Relaxed alignment (the default) admits the same organizational
 	// domain, strict demands an exact match.
 	spfAligned := res.SPF == ResultPass &&
-		alignedWith(res.SPFDomain, fromDomain, rec.SPFAlignment == dmarc.AlignmentStrict)
-	dkimAligned := false
-	for _, s := range res.DKIMSigs {
-		if s.Valid && alignedWith(s.Domain, fromDomain, rec.DKIMAlignment == dmarc.AlignmentStrict) {
-			dkimAligned = true
-			break
-		}
+		alignedWith(res.SPFDomain, res.HeaderFrom, rec.SPFAlignment == dmarc.AlignmentStrict)
+	dkimAligned := slices.ContainsFunc(res.DKIMSigs, func(s dkim.Result) bool {
+		return s.Valid && alignedWith(s.Domain, res.HeaderFrom, rec.DKIMAlignment == dmarc.AlignmentStrict)
+	})
+
+	res.Aligned = spfAligned || dkimAligned
+	res.DMARC = ResultFail
+	if res.Aligned {
+		res.DMARC = ResultPass
 	}
 
-	if spfAligned || dkimAligned {
-		return ResultPass, policy, fromDomain, true
-	}
-
-	return ResultFail, policy, fromDomain, false
+	return res
 }
 
 // maxAuthorDomains bounds the lookups one malformed From can ask for.
 const maxAuthorDomains = 5
 
 // strictestPolicy is the strictest policy any of domains publishes, or
-// empty when none does.
+// empty when none does. A temporary DNS failure is reported beside the
+// policy found for the others and does not end the search, or a sender
+// could list a domain whose DNS it breaks on purpose.
 func strictestPolicy(ctx context.Context, cfg Config, domains []string) (string, error) {
 	order := []string{"", "none", "quarantine", "reject"}
 	strictest := 0
+	var failed error
 	for _, d := range domains[:min(len(domains), maxAuthorDomains)] {
 		_, policy, err := policyFor(ctx, cfg, d)
 		if err != nil {
-			return "", err
+			failed = err
+
+			continue
 		}
 
 		strictest = max(strictest, slices.Index(order, policy))
 	}
 
-	return order[strictest], nil
+	return order[strictest], failed
 }
 
 // policyFor finds the record that governs fromDomain (RFC 7489 6.6.3):
@@ -318,22 +343,57 @@ func alignedWith(authDomain, fromDomain string, strict bool) bool {
 	return org != "" && org == organizationalDomain(a)
 }
 
-// authorDomains lists the distinct domains in the From header, and
-// whether it is one well-formed header.
+// singletonHeaders are the headers a message has once at most and a
+// reader is shown or a body is read by, as net/mail spells them.
+var singletonHeaders = []string{
+	"From", "Subject", "Date", "To", "Cc", "Reply-To", "Message-Id",
+	"Mime-Version", "Content-Type", "Content-Transfer-Encoding",
+}
+
+// singletonNamed is the singleton header go-msgauth takes name for, or
+// "". It trims the name and folds its case, so "From " is From to a
+// signature and an unknown header to net/mail.
+func singletonNamed(name string) string {
+	name = strings.TrimSpace(name)
+	for _, s := range singletonHeaders {
+		if strings.EqualFold(name, s) {
+			return s
+		}
+	}
+
+	return ""
+}
+
+// authorDomains lists the distinct domains of the From header, in the
+// spelling DNS holds. wellFormed is false when alignment cannot be
+// judged, because the header shown may not be the one that was signed.
+// complete is false when a From is there and some domain of it may be
+// missing from the list.
 //
 // Read with net/mail because that is what mailparse stores and shows. A
 // second reading of the same bytes is a bypass: the last <...> of
 // `ceo@bank.example (<a@evil.example>)` is inside a comment, so a scan
 // for brackets judged evil.example while the reader saw the bank.
-func authorDomains(raw []byte) (domains []string, wellFormed bool) {
+func authorDomains(raw []byte) (domains []string, wellFormed, complete bool) {
 	msg, err := mail.ReadMessage(bytes.NewReader(raw))
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 
-	add := func(d string) {
-		if d != "" && !slices.Contains(domains, d) {
-			domains = append(domains, d)
+	values := slices.Clone(msg.Header["From"])
+	wellFormed = len(values) == 1
+	for name, repeated := range msg.Header {
+		singleton := singletonNamed(name)
+		if singleton == "" {
+			continue
+		}
+
+		if name != singleton || len(repeated) > 1 {
+			wellFormed = false
+		}
+
+		if name != singleton && singleton == "From" {
+			values = append(values, repeated...)
 		}
 	}
 
@@ -343,31 +403,61 @@ func authorDomains(raw []byte) (domains []string, wellFormed bool) {
 		CharsetReader: func(_ string, in io.Reader) (io.Reader, error) { return in, nil },
 	}}
 
-	values := msg.Header["From"]
-	wellFormed = len(values) == 1
+	complete = true
 	for _, v := range values {
 		// No address is this long, so there is no usable one.
 		if len(v) > maxHeaderValue {
-			wellFormed = false
+			complete = false
 
 			continue
 		}
 
+		var hosts []string
 		list, err := parser.ParseList(v)
-		if err != nil {
-			wellFormed = false
-			add(domainOf(v))
-
-			continue
+		if err != nil || len(list) == 0 {
+			complete = false
+			hosts = append(hosts, domainOf(v))
 		}
 
 		for _, a := range list {
 			_, host, _ := strings.CutLast(a.Address, "@")
-			add(strings.ToLower(host))
+			hosts = append(hosts, host)
+		}
+
+		for _, host := range hosts {
+			d := lookupName(host)
+			if d == "" {
+				complete = false
+			} else if !slices.Contains(domains, d) {
+				domains = append(domains, d)
+			}
 		}
 	}
 
-	return domains, wellFormed
+	return domains, wellFormed && complete, complete
+}
+
+// lookupName is host as DNS holds it, lowercase and in A-labels, or ""
+// when it is no name a policy could be looked up for. The resolver
+// refuses such a name without a query, which reads as no policy.
+func lookupName(host string) string {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if strings.ContainsFunc(host, func(r rune) bool { return r > unicode.MaxASCII }) {
+		ascii, err := idna.Lookup.ToASCII(host)
+		if err != nil {
+			return ""
+		}
+
+		host = ascii
+	}
+
+	// An underscore is no host name character, but DNS answers for it
+	// and real senders use it.
+	if !dnsname.Valid(strings.ReplaceAll(host, "_", "x")) {
+		return ""
+	}
+
+	return host
 }
 
 // maxHeaderValue bounds an unfolded address header.
@@ -394,20 +484,24 @@ func domainOf(addr string) string {
 // AuthenticationResults renders the RFC 8601 header recording what we
 // found, so anything downstream (a rule engine, a human reading the
 // stored message) sees the same verdict we did.
+//
+// The domains are the sender's text, and a semicolon in one starts
+// another result. A property is written only when its value is a host
+// name, and left out otherwise.
 func AuthenticationResults(hostname string, r Result) string {
 	if hostname == "" {
 		hostname = "mailyard"
 	}
 
 	parts := []string{hostname}
-	if r.SPFDomain != "" {
+	if dnsname.Valid(r.SPFDomain) {
 		parts = append(parts, fmt.Sprintf("spf=%s smtp.mailfrom=%s", r.SPF, r.SPFDomain))
 	} else {
 		parts = append(parts, "spf="+r.SPF)
 	}
 
-	if len(r.DKIMSigs) > 0 {
-		parts = append(parts, fmt.Sprintf("dkim=%s header.d=%s", r.DKIM, r.DKIMSigs[0].Domain))
+	if d := signingDomain(r); dnsname.Valid(d) {
+		parts = append(parts, fmt.Sprintf("dkim=%s header.d=%s", r.DKIM, d))
 	} else {
 		parts = append(parts, "dkim="+r.DKIM)
 	}
@@ -417,11 +511,26 @@ func AuthenticationResults(hostname string, r Result) string {
 		dmarcPart += " (p=" + r.DMARCPolicy + ")"
 	}
 
-	if r.HeaderFrom != "" {
+	if dnsname.Valid(r.HeaderFrom) {
 		dmarcPart += " header.from=" + r.HeaderFrom
 	}
 
 	parts = append(parts, dmarcPart)
 
 	return strings.Join(parts, "; ")
+}
+
+// signingDomain is the domain the DKIM result is about: the first
+// signature that verified, or the first one when none did. A pass beside
+// the domain of a broken signature would name a signer that is not one.
+func signingDomain(r Result) string {
+	if len(r.DKIMSigs) == 0 {
+		return ""
+	}
+
+	if i := slices.IndexFunc(r.DKIMSigs, func(s dkim.Result) bool { return s.Valid }); i >= 0 {
+		return r.DKIMSigs[i].Domain
+	}
+
+	return r.DKIMSigs[0].Domain
 }

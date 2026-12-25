@@ -148,6 +148,7 @@ func securityEventTypes(t *testing.T) map[string]bool {
 		amodel.TypePasskeyRemoved:   "TypePasskeyRemoved",
 		amodel.TypePasskeyReset:     "TypePasskeyReset",
 		amodel.TypeWebhookDisabled:  "TypeWebhookDisabled",
+		amodel.TypeDomainLost:       "TypeDomainLost",
 	}
 	out := map[string]bool{}
 	for value, name := range byValue {

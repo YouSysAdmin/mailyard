@@ -69,7 +69,9 @@ const daysAhead = 14
 // the claim, so the delivery queue stops.
 //
 // 400 sits just above the largest legitimate setting: a year of
-// retention settles near 380. Only retention_days = 0 climbs past it.
+// retention settles near 380. A waiting message keeps its partition past
+// the window, which the longest send_at bounds (email.maxScheduleAhead),
+// so only retention_days = 0 climbs past it.
 //
 // It cannot DROP anything to stay under - see the alarm in EnsureAhead.
 // The remedies are the operator's: a retention window, or a higher

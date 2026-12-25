@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"mime"
+	"strings"
 
 	"github.com/gofiber/fiber/v3"
 	slogfiber "github.com/samber/slog-fiber"
@@ -197,6 +198,20 @@ func Internal(c fiber.Ctx, err error) error {
 	return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal server error"})
 }
 
+// namesScript reports whether a content type is one a browser would run
+// as a script. The whole value is searched, so no reading of its
+// parameters can disagree with the browser's.
+func namesScript(contentType string) bool {
+	contentType = strings.ToLower(contentType)
+	for _, name := range []string{"javascript", "ecmascript", "jscript", "livescript"} {
+		if strings.Contains(contentType, name) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // Attachment streams a downloaded file.
 //
 // Always Content-Disposition: attachment, never inline. Attachment
@@ -210,8 +225,10 @@ func Internal(c fiber.Ctx, err error) error {
 // Callers pass the raw filename: sanitizing it is this function's
 // job, not something three endpoints should each remember.
 func Attachment(c fiber.Ctx, filename, contentType string, raw []byte) error {
-	// A type that does not parse is served as bytes.
-	if _, _, err := mime.ParseMediaType(contentType); err != nil {
+	// A type that does not parse is served as bytes, and so is a script:
+	// script-src 'self' covers this route, and nosniff refuses to run
+	// anything that is not declared as one.
+	if _, _, err := mime.ParseMediaType(contentType); err != nil || namesScript(contentType) {
 		contentType = fiber.MIMEOctetStream
 	}
 

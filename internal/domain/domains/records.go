@@ -214,7 +214,7 @@ func Records(d *dmodel.Domain, spfInclude string) []Record {
 		Value:    d.TXTRecordValue(),
 		Required: true,
 		Verified: d.Verified,
-		Detail:   "Proves the domain is yours. Sending and inbound routing both depend on it.",
+		Detail:   "Proves the domain is yours. Sending and inbound routing both depend on it. Keep it published: once it is gone, another project that proves the domain can take it over.",
 	}}
 
 	spf := Record{

@@ -6,6 +6,7 @@ package audit
 import (
 	"context"
 	"database/sql"
+	"math"
 	"strings"
 	"time"
 
@@ -130,52 +131,53 @@ func (s *Store) GetProject(ctx context.Context, projID, id string) (*amodel.Even
 }
 
 // ExportProject is ListProject over a time window and without paging,
-// for an operator taking the trail out of here.
+// for an operator taking the trail out of here. The flag reports that
+// the rows ended at exportBytes rather than at the window or the limit.
 //
 // Newest first, like the list and for the same reason - if the cap in
 // the handler cuts the result, the half kept is the half somebody is
 // looking at. The upper bound is EXCLUSIVE so a caller can ask for one
 // day as [day, next day) without expressing the last microsecond of it.
-func (s *Store) ExportProject(ctx context.Context, projID string, from, to time.Time, limit int) ([]*amodel.Event, error) {
+func (s *Store) ExportProject(ctx context.Context, projID string, from, to time.Time, limit int) ([]*amodel.Event, bool, error) {
 	rows, err := s.ReadQuery(ctx, eventSelect+`
         WHERE category = ? AND project_id = ?
           AND created_at >= ? AND created_at < ?
         ORDER BY created_at DESC LIMIT ?`,
 		amodel.CategoryProject, projID, from, to, limit)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	return scanEvents(rows)
+	return scanEventsWithin(rows, exportBytes)
 }
 
 // ExportForActor is the same window over one account's security events.
-func (s *Store) ExportForActor(ctx context.Context, actorID string, from, to time.Time, limit int) ([]*amodel.Event, error) {
+func (s *Store) ExportForActor(ctx context.Context, actorID string, from, to time.Time, limit int) ([]*amodel.Event, bool, error) {
 	rows, err := s.ReadQuery(ctx, eventSelect+`
         WHERE category = ? AND actor_id = ?
           AND created_at >= ? AND created_at < ?
         ORDER BY created_at DESC LIMIT ?`,
 		amodel.CategorySecurity, actorID, from, to, limit)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	return scanEvents(rows)
+	return scanEventsWithin(rows, exportBytes)
 }
 
 // ExportSecurity is the same window over every account, for a platform
 // admin. Unscoped by design, like ListSecurity beside it.
-func (s *Store) ExportSecurity(ctx context.Context, from, to time.Time, limit int) ([]*amodel.Event, error) {
+func (s *Store) ExportSecurity(ctx context.Context, from, to time.Time, limit int) ([]*amodel.Event, bool, error) {
 	rows, err := s.ReadQuery(ctx, eventSelect+`
         WHERE category = ?
           AND created_at >= ? AND created_at < ?
         ORDER BY created_at DESC LIMIT ?`,
 		amodel.CategorySecurity, from, to, limit)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	return scanEvents(rows)
+	return scanEventsWithin(rows, exportBytes)
 }
 
 // ListForActor returns security events for one user, newest first.
@@ -217,19 +219,38 @@ func (s *Store) PurgeOlderThan(ctx context.Context, before time.Time) (int64, er
 	return res.RowsAffected()
 }
 
+// exportBytes is how much recorded text one export carries. A row limit
+// alone does not bound the memory: the user agent and the detail are
+// written by whoever made the request.
+const exportBytes = 16 << 20
+
 func scanEvents(rows *sql.Rows) ([]*amodel.Event, error) {
+	events, _, err := scanEventsWithin(rows, math.MaxInt)
+
+	return events, err
+}
+
+// scanEventsWithin reads events until their text passes limit bytes, and
+// reports whether it stopped there.
+func scanEventsWithin(rows *sql.Rows, limit int) ([]*amodel.Event, bool, error) {
 	defer func() { _ = rows.Close() }()
+	size := 0
 	var out []*amodel.Event
 	for rows.Next() {
 		var e amodel.Event
 		if err := rows.Scan(&e.ID, &e.Category, &e.Type, database.Str(&e.ProjectID), &e.ProjectName,
 			database.Str(&e.ActorID), &e.ActorEmail, &e.ClientIP, &e.UserAgent, &e.Method, &e.Path,
 			&e.Status, &e.Detail, &e.CreatedAt); err != nil {
-			return nil, err
+			return nil, false, err
+		}
+
+		size += len(e.Type) + len(e.ProjectName) + len(e.ActorEmail) + len(e.UserAgent) + len(e.Path) + len(e.Detail)
+		if size > limit {
+			return out, true, nil
 		}
 
 		out = append(out, &e)
 	}
 
-	return out, rows.Err()
+	return out, false, rows.Err()
 }

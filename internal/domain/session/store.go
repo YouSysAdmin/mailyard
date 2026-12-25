@@ -12,6 +12,7 @@ import (
 
 	"github.com/yousysadmin/mailyard/internal/database"
 	smodel "github.com/yousysadmin/mailyard/internal/models/session"
+	usermodel "github.com/yousysadmin/mailyard/internal/models/user"
 )
 
 // Store persists tracked sign-ins. Not project scoped - these belong
@@ -69,9 +70,17 @@ func (s *Store) ListForUser(ctx context.Context, userID string, now time.Time) (
 	return out, rows.Err()
 }
 
-// Put inserts the session, or updates the row when its id already
-// exists.
-func (s *Store) Put(ctx context.Context, m *smodel.Session) error {
+// Open inserts the session of a sign-in that was judged on u, and
+// reports whether it did. It does not when the account was deleted or
+// disabled since u was read, or when its password or second factor is no
+// longer the one the sign-in proved.
+//
+// The condition and the insert are one statement holding the account row
+// FOR SHARE, which orders it against the credential change: before it,
+// where the change revokes this row with the rest, or after it, where
+// the condition no longer holds. An insert with no condition lands after
+// the revoke and leaves the old password a live session.
+func (s *Store) Open(ctx context.Context, m *smodel.Session, u *usermodel.User) (bool, error) {
 	now := time.Now().UTC()
 	if m.CreatedAt.IsZero() {
 		m.CreatedAt = now
@@ -81,18 +90,27 @@ func (s *Store) Put(ctx context.Context, m *smodel.Session) error {
 		m.LastSeenAt = now
 	}
 
-	_, err := s.Exec(ctx, `
+	res, err := s.Exec(ctx, `
         INSERT INTO sessions (
             id, user_id, user_agent, ip, created_at, last_seen_at, expires_at, revoked,
             auth_provider_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-            last_seen_at = excluded.last_seen_at,
-            revoked      = excluded.revoked
-    `, m.ID, m.UserID, m.UserAgent, m.IP, m.CreatedAt, m.LastSeenAt, m.ExpiresAt, m.Revoked,
-		database.NullStr(m.AuthProviderID))
+        )
+        SELECT ?, u.id, ?, ?, ?, ?, ?, FALSE, ?
+        FROM users u
+        WHERE u.id = ? AND NOT u.disabled
+          AND u.password_hash IS NOT DISTINCT FROM ?
+          AND u.totp_enabled = ?
+        FOR SHARE OF u
+    `, m.ID, m.UserAgent, m.IP, m.CreatedAt, m.LastSeenAt, m.ExpiresAt,
+		database.NullStr(m.AuthProviderID), m.UserID,
+		database.NullStr(u.PasswordHash), u.TOTPEnabled)
+	if err != nil {
+		return false, err
+	}
 
-	return err
+	n, err := res.RowsAffected()
+
+	return n > 0, err
 }
 
 // Revoke kills one live session. Scoped by user so a caller can only

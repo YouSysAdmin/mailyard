@@ -71,10 +71,23 @@ const (
 	TypeTOTPRecoveryUsed        = "auth.2fa.recovery_used"
 	TypeTOTPRecoveryRegenerated = "auth.2fa.recovery_regenerated"
 
+	// TypeAccountReclaimed is an ADMIN handing an account whose address
+	// was never proven to the owner of that address, which removes every
+	// way in its earlier holder had. TypeIdentityUnlinked is an ADMIN
+	// removing an account's connection to an identity provider, so that
+	// another subject there may be linked.
+	TypeAccountReclaimed = "auth.account.reclaimed"
+	TypeIdentityUnlinked = "auth.identity.unlinked"
+
 	// TypeWebhookDisabled is the dispatcher giving up on an endpoint
 	// after every attempt at a delivery failed. Recorded explicitly,
 	// like the security events, because no request produces it.
 	TypeWebhookDisabled = "webhook.disabled"
+
+	// TypeDomainLost is a project losing a verified domain to the project
+	// that proved its zone. Recorded explicitly, because the request
+	// behind it belongs to the other project.
+	TypeDomainLost = "domain.lost"
 )
 
 // Event is one recorded action.

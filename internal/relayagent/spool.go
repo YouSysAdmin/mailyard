@@ -38,6 +38,9 @@ type Spool struct {
 	// its queue entry, and for writing by the orphan sweep, to which a
 	// file in between looks like an orphan.
 	sweep sync.RWMutex
+
+	// received bounds the mail strangers may leave here.
+	received receivedBudget
 }
 
 var (
@@ -147,8 +150,46 @@ func OpenSpool(dir string) (*Spool, error) {
 		return nil, fmt.Errorf("sync spool directory: %w", err)
 	}
 
-	return &Spool{db: db, dir: dir}, nil
+	s := &Spool{db: db, dir: dir}
+	s.received.free = func() (int64, error) { return freeSpace(dir) }
+	if err := s.countReceived(); err != nil {
+		_ = db.Close()
+
+		return nil, fmt.Errorf("count received mail: %w", err)
+	}
+
+	return s, nil
 }
+
+// countReceived reads the received total off the queue, once at open.
+func (s *Spool) countReceived() error {
+	return s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketInbound).ForEach(func(_, v []byte) error {
+			s.received.messages++
+			s.received.bytes += storedCost(v)
+
+			return nil
+		})
+	})
+}
+
+// storedCost is the cost of a stored entry, zero for one that does not
+// read.
+func storedCost(blob []byte) int64 {
+	var m Received
+	if err := json.Unmarshal(blob, &m); err != nil {
+		return 0
+	}
+
+	return m.cost()
+}
+
+// LimitReceived sets the bounds PutReceived holds received mail to.
+func (s *Spool) LimitReceived(l ReceivedLimits) { s.received.setLimits(l) }
+
+// RoomForReceived answers ErrReceivedFull when a message of size bytes
+// would not fit. A question and not a reservation: PutReceived decides.
+func (s *Spool) RoomForReceived(size int64) error { return s.received.room(size) }
 
 // Close releases the spool database. Nothing is lost - the queue is on
 // disk, not in memory.
@@ -414,7 +455,18 @@ func (s *Spool) receivedPath(id string) string {
 // MTA is told 250 and goes away, so from that moment the message is
 // ours - and the link to the platform, which is the unreliable part of
 // this whole arrangement, has not been touched yet.
-func (s *Spool) PutReceived(m *Received, body []byte) error {
+//
+// Answers ErrReceivedFull, having written nothing, when the message does
+// not fit the limits.
+func (s *Spool) PutReceived(m *Received, body []byte) (err error) {
+	m.Size = int64(len(body))
+	cost := m.cost()
+	if err := s.received.take(cost); err != nil {
+		return err
+	}
+
+	defer func() { s.received.settle(cost, err == nil) }()
+
 	s.sweep.RLock()
 	defer s.sweep.RUnlock()
 
@@ -423,7 +475,6 @@ func (s *Spool) PutReceived(m *Received, body []byte) error {
 		return fmt.Errorf("write received message: %w", err)
 	}
 
-	m.Size = int64(len(body))
 	if err := s.saveReceived(m); err != nil {
 		_ = os.Remove(path)
 
@@ -454,11 +505,22 @@ func (s *Spool) ReceivedBody(id string) ([]byte, error) {
 
 // RemoveReceived drops a forwarded message, metadata first.
 func (s *Spool) RemoveReceived(id string) error {
+	var cost int64
+	found := false
 	err := s.db.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketInbound).Delete([]byte(id))
+		b := tx.Bucket(bucketInbound)
+		if v := b.Get([]byte(id)); v != nil {
+			cost, found = storedCost(v), true
+		}
+
+		return b.Delete([]byte(id))
 	})
 	if err != nil {
 		return err
+	}
+
+	if found {
+		s.received.removed(cost)
 	}
 
 	if rerr := os.Remove(s.receivedPath(id)); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
@@ -468,7 +530,9 @@ func (s *Spool) RemoveReceived(id string) error {
 	return nil
 }
 
-// ReceivedDue returns messages ready to forward, oldest first.
+// ReceivedDue returns messages ready to forward, oldest first within one
+// connecting address and the addresses taking turns, so a burst from one
+// sender does not hold back what everybody else sent after it.
 func (s *Spool) ReceivedDue(now time.Time, limit int) ([]*Received, error) {
 	var out []*Received
 	err := s.db.View(func(tx *bolt.Tx) error {
@@ -492,6 +556,16 @@ func (s *Spool) ReceivedDue(now time.Time, limit int) ([]*Received, error) {
 	}
 
 	slices.SortStableFunc(out, func(a, b *Received) int { return a.ReceivedAt.Compare(b.ReceivedAt) })
+
+	// turn is how many of its own address go before a message.
+	turn := make(map[string]int, len(out))
+	taken := map[string]int{}
+	for _, m := range out {
+		turn[m.ID] = taken[m.ClientIP]
+		taken[m.ClientIP]++
+	}
+
+	slices.SortStableFunc(out, func(a, b *Received) int { return cmp.Compare(turn[a.ID], turn[b.ID]) })
 
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]

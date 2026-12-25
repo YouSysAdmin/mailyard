@@ -119,7 +119,9 @@ def routes_from_spec(path):
             continue
         m = re.search(r"(?:Needs|Requires) the `([a-z]+:[a-z]+)` permission", line)
         if m and route and method:
-            out[method + " " + route] = m.group(1)
+            # A route on two resources names the second one the same way.
+            also = re.findall(r"and the `([a-z]+:[a-z]+)` permission", line)
+            out[method + " " + route] = [m.group(1), *also]
     return out
 
 
@@ -208,20 +210,26 @@ if len(declared) < 100:
     sys.exit(f"only found {len(declared)} documented permissions in {SPEC} - the parse is broken")
 
 keys = {"": admin("POST", "/api/v1/api-keys", {"name": "audit-none", "permissions": []}, H)[1]["token"]}
-for perm in sorted(set(declared.values())):
-    keys[perm] = admin(
-        "POST", "/api/v1/api-keys", {"name": "audit-" + perm, "permissions": [perm]}, H
+for perms in sorted({tuple(p) for p in declared.values()} | {(p,) for ps in declared.values() for p in ps}):
+    keys["+".join(perms)] = admin(
+        "POST", "/api/v1/api-keys", {"name": "audit-" + "+".join(perms), "permissions": list(perms)}, H
     )[1]["token"]
 
-for route, need in sorted(declared.items()):
+for route, perms in sorted(declared.items()):
+    need = "+".join(perms)
     method, path = route.split(" ", 1)
     url = "/api/v1" + re.sub(r"\{[A-Za-z_]+\}", FAKE, path)
     body = {} if method in ("POST", "PUT", "PATCH", "DELETE") else None
-    resource, action = need.split(":")
+    resource, action = perms[0].split(":")
 
     status, b = admin(method, url, body, H, keys[need])
     note(method, url, status, b)
     check(not refused(status, b), f"{route}: holding {need} was REFUSED ({b.get('error')})")
+
+    if len(perms) > 1:
+        for perm in perms:
+            status, b = admin(method, url, body, H, keys[perm])
+            check(refused(status, b), f"{route}: needs {need} but {perm} alone got through ({status})")
 
     for other in catalogue.get(resource, []):
         sibling = f"{resource}:{other}"

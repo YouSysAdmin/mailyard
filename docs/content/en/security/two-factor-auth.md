@@ -31,10 +31,15 @@ replaces the whole set, so a printout you no longer trust stops working the mome
 Using a recovery code is recorded in the security log and mailed to the account, because it means either the phone is
 gone or somebody else holds the codes. Turning 2FA off, or an administrator resetting it, deletes the codes with it.
 
+A mailed password reset changes the password and nothing else. The second factor, the recovery codes and the passkeys
+stay. Somebody who has lost the authenticator and the codes asks an administrator to
+[reset the second factor](/docs/admin/user-management#disable-2fa-for-a-user).
+
 ## Lockout
 
 Five wrong codes in a row - authenticator or recovery - lock the second factor for fifteen minutes. During the lockout
-every code is refused, a right one included, and the response is the same as for a wrong code.
+every code is refused, a right one included, and the response is the same as for a wrong code. An attempt is counted
+before the code is looked at, so codes sent at once get no further than codes sent one after another.
 
 ## Turning it off
 

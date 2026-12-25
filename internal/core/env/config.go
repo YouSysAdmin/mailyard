@@ -315,7 +315,8 @@ type InboundConfig struct {
 	ProxyProtocol ProxyProtocolConfig `mapstructure:"proxy_protocol"`
 
 	// RejectOnDMARCFail refuses a message when the From domain
-	// published p=reject and nothing it vouches for passed.
+	// published p=reject and nothing it vouches for passed, or when the
+	// From header keeps a domain of it from being looked up.
 	//
 	// Off by default. The verdict is stored either way - this only
 	// decides whether a failure is also a refusal. Forwarded mail
@@ -693,6 +694,9 @@ type DatabaseConfig struct {
 	// driver's own default - and is how one busy node exhausts the
 	// server's max_connections for every node sharing the database,
 	// including the delivery workers.
+	//
+	// The locks that hold a plan's resource caps use connections of
+	// their own beside these, at most 8 and never more than this.
 	MaxOpenConns int `mapstructure:"max_open_conns"`
 
 	// MaxIdleConns is how many of those stay warm between requests.
@@ -893,6 +897,9 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("relay_node.inbound.addr", ":25")
 	v.SetDefault("relay_node.inbound.max_message_size", 26214400)
 	v.SetDefault("relay_node.inbound.rate_per_minute", 120)
+	v.SetDefault("relay_node.inbound.max_queued_bytes", int64(5<<30))
+	v.SetDefault("relay_node.inbound.max_queued_messages", 50000)
+	v.SetDefault("relay_node.inbound.min_free_bytes", int64(256<<20))
 
 	// Off, and off is the only safe default: a PROXY header is an
 	// unauthenticated claim about who is calling, so a listener that

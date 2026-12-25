@@ -97,6 +97,16 @@ const provider = computed(() => props.providers.find((p) => p.id === form.value.
 const isNode = computed(() => !!props.server?.node_id)
 const dials = computed(() => !isNode.value && (provider.value?.dial ?? true))
 
+// The server refuses to send the stored password to another address, so
+// it is asked for again. Only the server knows whether there is one.
+const addressChanged = computed(
+  () =>
+    !!props.server &&
+    dials.value &&
+    (form.value.host.trim().toLowerCase() !== props.server.host.toLowerCase() ||
+      form.value.port !== props.server.port),
+)
+
 // Only the keys THIS provider declares, so a value left behind by
 // switching providers in the form is not stored.
 function collectOptions(): Record<string, string> {
@@ -144,7 +154,8 @@ async function save() {
 
   // provider is CREATE-ONLY - the server refuses it on PATCH.
   if (!props.server) payload.provider = form.value.provider
-  // On update an omitted password keeps the current one.
+  // On update an omitted password keeps the current one, unless the
+  // host or port changed.
   if (!props.server || form.value.password !== '') payload.password = form.value.password
 
   try {
@@ -235,14 +246,18 @@ async function save() {
       <template #label>Username <span class="text-muted">(optional)</span></template>
       <input v-model="form.username" type="text" class="form-input" autocomplete="off" />
     </FormField>
-    <FormField v-if="!isNode" field="password">
+    <FormField
+      v-if="!isNode"
+      field="password"
+      :hint="addressChanged ? 'The host or port changed, so enter the password again.' : undefined"
+    >
       <template #label>Password <span class="text-muted">(optional)</span></template>
       <input
         v-model="form.password"
         type="password"
         class="form-input"
         autocomplete="new-password"
-        :placeholder="server ? 'Leave blank to keep current' : ''"
+        :placeholder="server && !addressChanged ? 'Leave blank to keep current' : ''"
       />
     </FormField>
     <FormField label="Server group" field="group_id" hint="Which pool this server belongs to.">

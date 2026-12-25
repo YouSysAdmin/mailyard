@@ -95,6 +95,18 @@ to a deployment script for that one job should not also read the email log. The 
 relay node
 list and an admin **of that project** approves it - not a platform admin.
 
+A platform admin can **suspend** any node, a project's included. That is kept apart
+from the project's own status: the node list says the platform suspended it, and
+until a platform admin lifts the suspension the project can neither approve the
+node, nor remove it, nor enrol the same host again - each answers `403`. Lifting it
+under **Admin -> Relay Nodes** returns the node to the status its project left it
+in.
+
+A hostname is taken once per project, and once in the shared pool. Two projects may
+enrol the same name, since nobody proves one at enrolment. The platform accepts each
+node only on the certificate it issued to that node, so a shared name never sends
+one project's mail to the other's machine.
+
 Two consequences follow without any further setup:
 
 - **Owning a node means owning delivery.** The shared pool applies only to a project
@@ -317,6 +329,16 @@ MTA has been told the mail is safe.
 If the platform is unreachable the node retries with a growing backoff and gives
 up only at `max_lifetime`, the same window the outbound queue uses.
 
+When the platform answers, the queue is drained without a pause, and senders take
+turns: a burst from one address does not hold back mail from the others.
+
+The queue shares a disk with outbound mail, so it is bounded: 5 GiB, 50000
+messages, and always 256 MiB left free on the disk. Past any of these a sender is
+answered **452 4.3.1** before it transmits the message, and tries again later. The
+limits are `relay_node.inbound.max_queued_bytes`, `max_queued_messages` and
+`min_free_bytes`. One connection may hand over 100 messages, after which it is
+answered **421** and has to connect again.
+
 That queue is reported on every heartbeat and shown on the Relay Nodes page, and
 it is the only symptom there is. A count that only grows means the node is fine
 and the link back is not - where the mail itself just goes quiet.
@@ -401,6 +423,9 @@ it just files no bounce and suppresses nothing.
 | `relay_node.inbound.addr`                   | `:25`           | Where the internet delivers. An MX record carries no port.                                                                     |
 | `relay_node.inbound.max_message_size`       | `26214400`      | Refused at DATA with 552 above it. Must not exceed the platform's `inbound.max_message_size`.                                  |
 | `relay_node.inbound.rate_per_minute`        | `120`           | Per-IP session budget. The one listener here whose rate strangers set.                                                         |
+| `relay_node.inbound.max_queued_bytes`       | `5368709120`    | Received mail waiting to be forwarded, in bytes (5 GiB). Not below `max_message_size`. `0` for no limit.                       |
+| `relay_node.inbound.max_queued_messages`    | `50000`         | The same, in messages. `0` for no limit.                                                                                       |
+| `relay_node.inbound.min_free_bytes`         | `268435456`     | Disk space received mail must leave free for the outbound queue (256 MiB). `0` turns the check off.                            |
 | `relay_node.inbound.proxy_protocol.enabled` | `false`         | Read the real client address from a balancer in front of this port.                                                            |
 | `relay_node.inbound.proxy_protocol.trusted` |                 | Balancer addresses or CIDRs. Required when enabled - see [Rate Limiting](/docs/security/rate-limiting).                        |
 | `relay_node.inbound.tls.cert` / `.key`      |                 | STARTTLS pair. Neither set generates a self-signed one.                                                                        |

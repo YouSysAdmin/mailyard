@@ -1,10 +1,10 @@
 <script setup lang="ts">
 // Editing one account, from the platform side.
 //
-// FOUR kinds of thing in one dialog and they are not variations on each
-// other: fields saved together by Save, three account actions that take
-// effect the moment they are pressed, and a read-only list of the
-// projects this person belongs to.
+// SEVERAL kinds of thing in one dialog and they are not variations on each
+// other: fields saved together by Save, account actions that take effect
+// the moment they are pressed, the identity providers linked to the
+// account, and a read-only list of the projects this person belongs to.
 //
 // A PLATFORM ADMIN CANNOT DISARM THEMSELVES. The admin flag, the
 // disabled flag, 2FA and passkeys are all refused on your own row, and
@@ -15,6 +15,7 @@
 // re-reads, because the row this dialog is showing is the page's row.
 import { ref, watch } from 'vue'
 import { usersApi } from '../../api/users'
+import type { LinkedIdentity } from '../../api/users'
 import { apiErrorMessage } from '../../api/client'
 import type { Project, User } from '../../api/types'
 import { useAuthStore } from '../../stores/auth'
@@ -41,9 +42,12 @@ const saving = ref(false)
 const resettingTOTP = ref(false)
 const resettingPasskeys = ref(false)
 const revokingSessions = ref(false)
+const reclaiming = ref(false)
+const unlinking = ref('')
 
 const form = ref({ password: '', admin: false, disabled: false, email_verified: true })
 const projects = ref<Project[]>([])
+const identities = ref<LinkedIdentity[]>([])
 
 /** Your own row. Everything that could lock you out is refused on it. */
 function isSelf(u: User): boolean {
@@ -74,9 +78,23 @@ watch(
       .catch(() => {
         // Memberships are informational, the dialog works without them.
       })
+
+    identities.value = []
+    loadIdentities(u)
   },
   { immediate: true },
 )
+
+function loadIdentities(u: User) {
+  usersApi
+    .identities(u.id)
+    .then((res) => {
+      if (props.user.id === u.id) identities.value = res.data.identities ?? []
+    })
+    .catch(() => {
+      // The dialog works without them, as it does without the projects.
+    })
+}
 
 async function save() {
   clear()
@@ -110,7 +128,7 @@ async function save() {
   }
 }
 
-// The three below take effect the moment they are pressed, which is why
+// The ones below take effect the moment they are pressed, which is why
 // each asks first: there is no Save to reconsider at.
 async function resetPasskeys(u: User) {
   clear()
@@ -156,6 +174,53 @@ async function resetTOTP(u: User) {
     if (!capture(err)) notify.error(apiErrorMessage(err, 'Failed to reset 2FA'))
   } finally {
     resettingTOTP.value = false
+  }
+}
+
+// The address was never confirmed, so whoever registered it chose the
+// password. This hands the account to the owner of the address, and
+// every way in from before goes. A password is set afterwards with Save.
+async function reclaim(u: User) {
+  clear()
+  const ok = await confirm({
+    title: 'Reclaim account',
+    message: `Hand "${u.email}" to the owner of that address? Its password, passkeys, second factor and sessions are removed. They sign in through an identity provider, or with a new password you set here.`,
+    confirmText: 'Reclaim account',
+    variant: 'danger',
+  })
+  if (!ok) return
+
+  reclaiming.value = true
+  try {
+    await usersApi.update(u.id, { email_proven: true })
+    notify.success('Account reclaimed')
+    emit('changed')
+  } catch (err) {
+    if (!capture(err)) notify.error(apiErrorMessage(err, 'Failed to reclaim the account'))
+  } finally {
+    reclaiming.value = false
+  }
+}
+
+async function unlinkIdentity(u: User, id: LinkedIdentity) {
+  const name = id.provider_name || 'the provider'
+  const ok = await confirm({
+    title: 'Unlink identity',
+    message: `Unlink "${u.email}" from ${name}? Their sessions end, and the next sign-in at ${name} with this address is linked instead.`,
+    confirmText: 'Unlink',
+    variant: 'danger',
+  })
+  if (!ok) return
+
+  unlinking.value = id.provider_id
+  try {
+    await usersApi.unlinkIdentity(u.id, id.provider_id)
+    notify.success('Identity unlinked')
+    loadIdentities(u)
+  } catch (err) {
+    notify.error(apiErrorMessage(err, 'Failed to unlink the identity'))
+  } finally {
+    unlinking.value = ''
   }
 }
 
@@ -258,9 +323,37 @@ async function revokeSessions(u: User) {
         >
           {{ revokingSessions ? 'Revoking...' : 'Revoke all sessions' }}
         </button>
+        <button
+          v-if="user.email_proven === false && !isSelf(user)"
+          type="button"
+          class="btn btn-secondary btn-sm"
+          :disabled="reclaiming"
+          title="The address was never confirmed, so no identity provider sign-in is linked to it"
+          @click="reclaim(user)"
+        >
+          {{ reclaiming ? 'Reclaiming...' : 'Reclaim account' }}
+        </button>
       </div>
     </FormField>
 
+    <FormField v-if="identities.length" label="Linked identities">
+      <div v-for="i in identities" :key="i.provider_id" class="identity-row">
+        <span>{{ i.provider_name }} - {{ i.email || i.subject }}</span>
+        <button
+          type="button"
+          class="btn btn-secondary btn-sm"
+          :disabled="isSelf(user) || unlinking === i.provider_id"
+          :title="
+            isSelf(user)
+              ? 'Another administrator has to unlink your own identity'
+              : 'Let another identity at this provider be linked'
+          "
+          @click="unlinkIdentity(user, i)"
+        >
+          {{ unlinking === i.provider_id ? 'Unlinking...' : 'Unlink' }}
+        </button>
+      </div>
+    </FormField>
     <FormField v-if="projects.length" label="Projects">
       <div class="proj-list">
         <span v-for="w in projects" :key="w.id" class="badge badge-neutral">
@@ -278,10 +371,19 @@ async function revokeSessions(u: User) {
 </template>
 
 <style scoped>
-/* Three buttons on one line. They are actions, not fields, so they sit
+/* Buttons side by side. They are actions, not fields, so they sit
    together rather than stacking like the controls above them. */
 .account-actions-row {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* One linked provider: who it is, and the button that unlinks it. */
+.identity-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
 }
 

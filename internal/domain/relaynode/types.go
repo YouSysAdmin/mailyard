@@ -2,7 +2,11 @@
 
 package relaynode
 
-import nodemodel "github.com/yousysadmin/mailyard/internal/models/relaynode"
+import (
+	"time"
+
+	nodemodel "github.com/yousysadmin/mailyard/internal/models/relaynode"
+)
 
 // The wire types of this domain: what requests carry in and what
 // responses carry out, in one file.
@@ -190,6 +194,11 @@ type nodeView struct {
 	// here from the same window so the console cannot say a node is
 	// fine while the pool is skipping it.
 	Alive bool `json:"alive"`
+
+	// PlatformSuspendedAt is when a platform administrator suspended
+	// this project's node. The project cannot approve or remove it until
+	// a platform administrator lifts that.
+	PlatformSuspendedAt *time.Time `json:"platform_suspended_at,omitempty"`
 }
 
 // listOutput answers both listings - the platform's and a project's own.

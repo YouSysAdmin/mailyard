@@ -21,6 +21,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -221,6 +222,39 @@ type ServerFault interface {
 	ServerFault() bool
 }
 
+// AboutMessage reports whether err is about the message or one of its
+// recipients: a provider's reply to them, or a message that could not be
+// built. Everything else is about reaching the server or about its
+// settings, and its text may name the server's address, host name or
+// account. The default is false, so an error nobody classified is
+// treated as naming one.
+func AboutMessage(err error) bool {
+	if _, ok := errors.AsType[Refusals](err); ok {
+		return true
+	}
+
+	if _, ok := errors.AsType[*smtpclient.PathError](err); ok {
+		return true
+	}
+
+	if _, ok := errors.AsType[*smtpclient.PrepareError](err); ok {
+		return true
+	}
+
+	// A reply code means the server answered an envelope or the body.
+	// 421 is the exception, a server closing the connection and usually
+	// introducing itself by name.
+	if e, ok := errors.AsType[*smtpclient.SendError](err); ok {
+		return e.Code != 0 && e.Code != 421
+	}
+
+	if f, ok := errors.AsType[*sesFailure](err); ok {
+		return f.aboutMessage()
+	}
+
+	return false
+}
+
 // Descriptor describes a provider to the console, so the form is built
 // from what the server supports rather than from a copy of it in
 // TypeScript - a list that drifts the day a provider is added.
@@ -397,7 +431,7 @@ func RawMessage(msg *smtpclient.Message) ([]byte, error) { return rawMessage(msg
 func rawMessage(msg *smtpclient.Message) ([]byte, error) {
 	raw, err := msg.Build()
 	if err != nil {
-		return nil, fmt.Errorf("build message: %w", err)
+		return nil, &smtpclient.PrepareError{Err: fmt.Errorf("build message: %w", err)}
 	}
 
 	if msg.Sign == nil {
@@ -406,7 +440,7 @@ func rawMessage(msg *smtpclient.Message) ([]byte, error) {
 
 	signed, err := msg.Sign(raw)
 	if err != nil {
-		return nil, fmt.Errorf("dkim sign: %w", err)
+		return nil, &smtpclient.PrepareError{Err: fmt.Errorf("dkim sign: %w", err)}
 	}
 
 	return signed, nil

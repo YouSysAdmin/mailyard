@@ -72,7 +72,7 @@ async function load() {
       languagesApi.list(),
     ])
     template.value = tmpl.data.template ?? null
-    stylesheets.value = styles.data.stylesheets ?? []
+    stylesheets.value = styles
     languages.value = langs.data.languages ?? []
   } catch (e) {
     notify.error(apiErrorMessage(e, 'Failed to load the template'))
@@ -88,7 +88,12 @@ void load()
   <div>
     <PageHeader :title="template?.name || 'Template'">
       <template v-if="projects.can('templates:write')">
-        <button class="btn btn-primary" :disabled="!canSendTest" @click="testOpen = true">
+        <button
+          v-if="projects.can('emails:write')"
+          class="btn btn-primary"
+          :disabled="!canSendTest"
+          @click="testOpen = true"
+        >
           Send a test
         </button>
         <button class="btn btn-outline-primary" @click="settingsOpen = true">Edit</button>

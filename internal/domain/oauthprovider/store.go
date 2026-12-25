@@ -233,7 +233,8 @@ func (s *IdentityStore) GetBySubject(ctx context.Context, providerID, subject st
 	return id, err
 }
 
-// ListForUser powers the profile screen's "connected accounts".
+// ListForUser returns the identities bound to one account, for the
+// sign-in check and the admin user page.
 func (s *IdentityStore) ListForUser(ctx context.Context, userID string) ([]*opmodel.Identity, error) {
 	rows, err := s.Query(ctx, identitySelect+` WHERE user_id = ? ORDER BY created_at ASC`, userID)
 	if err != nil {
@@ -256,7 +257,8 @@ func (s *IdentityStore) ListForUser(ctx context.Context, userID string) ([]*opmo
 
 // Link records the identity, or refreshes it if this pair has signed
 // in before. One statement so two concurrent sign-ins cannot both
-// insert.
+// insert. An account holds one subject per provider, so a second one
+// fails with a unique violation.
 func (s *IdentityStore) Link(ctx context.Context, id *opmodel.Identity) error {
 	now := time.Now().UTC()
 	if id.ID == "" {
@@ -282,12 +284,18 @@ func (s *IdentityStore) Link(ctx context.Context, id *opmodel.Identity) error {
 	return err
 }
 
-// Unlink removes one connection, for a user disconnecting a provider.
-func (s *IdentityStore) Unlink(ctx context.Context, userID, providerID string) error {
-	_, err := s.Exec(ctx, `DELETE FROM oauth_identities WHERE user_id = ? AND provider_id = ?`,
+// Unlink removes the account's connection to one provider and reports
+// whether there was one.
+func (s *IdentityStore) Unlink(ctx context.Context, userID, providerID string) (bool, error) {
+	res, err := s.Exec(ctx, `DELETE FROM oauth_identities WHERE user_id = ? AND provider_id = ?`,
 		userID, providerID)
+	if err != nil {
+		return false, err
+	}
 
-	return err
+	n, err := res.RowsAffected()
+
+	return n > 0, err
 }
 
 func scanIdentity(r interface{ Scan(...any) error }) (*opmodel.Identity, error) {

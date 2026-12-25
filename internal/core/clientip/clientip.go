@@ -145,6 +145,29 @@ func From(c fiber.Ctx) string {
 	return c.IP()
 }
 
+// Subscriber is the unit an address is judged as by a limit on guesses:
+// an IPv4 address itself, an IPv6 one by its /64, which is what one
+// subscriber is handed and can rotate through freely. Text that is not
+// an address is returned as it came.
+func Subscriber(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+
+	p, err := addr.Prefix(64)
+	if err != nil {
+		return ip
+	}
+
+	return p.String()
+}
+
 // trustedText reports whether a textual address is one of our proxies.
 func (r *Resolver) trustedText(ip string) bool {
 	addr, ok := parse(ip)

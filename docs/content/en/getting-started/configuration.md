@@ -94,6 +94,10 @@ are directed to a file.
 `MAILYARD_AUTH_DISABLED=true` makes every console endpoint reachable without credentials, including the platform-admin
 routes. It exists so a developer can poke at the API without logging in. Never set it on anything reachable from a
 network you do not control.
+
+A browser inside a trusted network can still be pointed at the instance by any page it opens, so a write without a bearer
+token is refused when the browser names another origin. A console reached through a TLS proxy needs `server.public_url` or
+`server.trusted_proxies` set for its own origin to match.
 {{< /callout >}}
 
 Single sign-on is configured per provider in the console under **Admin → OAuth Providers**, not through the environment,
@@ -314,14 +318,17 @@ installed on each machine.
 
 ### A node that also receives
 
-| Variable                                       | Default    | Description                                                                     |
-|------------------------------------------------|------------|---------------------------------------------------------------------------------|
-| `MAILYARD_RELAY_NODE_INBOUND_ENABLED`          | `false`    | Take mail on port 25 and forward it over the control channel                    |
-| `MAILYARD_RELAY_NODE_INBOUND_ADDR`             | `:25`      | Where the internet delivers                                                     |
-| `MAILYARD_RELAY_NODE_INBOUND_MAX_MESSAGE_SIZE` | `26214400` | Bytes per received message                                                      |
-| `MAILYARD_RELAY_NODE_INBOUND_RATE_PER_MINUTE`  | `120`      | New sessions per client IP per minute                                           |
-| `MAILYARD_RELAY_NODE_INBOUND_TLS_CERT`         | —          | STARTTLS certificate on the node's own disk. Empty generates a self-signed pair |
-| `MAILYARD_RELAY_NODE_INBOUND_TLS_KEY`          | —          | The matching key. Both or neither                                               |
+| Variable                                          | Default      | Description                                                                                  |
+|---------------------------------------------------|--------------|----------------------------------------------------------------------------------------------|
+| `MAILYARD_RELAY_NODE_INBOUND_ENABLED`             | `false`      | Take mail on port 25 and forward it over the control channel                                 |
+| `MAILYARD_RELAY_NODE_INBOUND_ADDR`                | `:25`        | Where the internet delivers                                                                  |
+| `MAILYARD_RELAY_NODE_INBOUND_MAX_MESSAGE_SIZE`    | `26214400`   | Bytes per received message                                                                   |
+| `MAILYARD_RELAY_NODE_INBOUND_RATE_PER_MINUTE`     | `120`        | New sessions per client IP per minute                                                        |
+| `MAILYARD_RELAY_NODE_INBOUND_MAX_QUEUED_BYTES`    | `5368709120` | Received mail waiting to be forwarded, in bytes. Past it senders get a 452. `0` for no limit |
+| `MAILYARD_RELAY_NODE_INBOUND_MAX_QUEUED_MESSAGES` | `50000`      | The same, in messages. `0` for no limit                                                      |
+| `MAILYARD_RELAY_NODE_INBOUND_MIN_FREE_BYTES`      | `268435456`  | Disk space received mail must leave free for outbound mail. `0` turns the check off          |
+| `MAILYARD_RELAY_NODE_INBOUND_TLS_CERT`            | —            | STARTTLS certificate on the node's own disk. Empty generates a self-signed pair              |
+| `MAILYARD_RELAY_NODE_INBOUND_TLS_KEY`             | —            | The matching key. Both or neither                                                            |
 
 Point the MX record at the node rather than at Mailyard. See
 [Relay Nodes](/docs/smtp-domains/relay-nodes).
@@ -381,7 +388,9 @@ otherwise.
 
 Inbound mail is always authenticated and the verdict always stored.
 `MAILYARD_INBOUND_REJECT_ON_DMARC_FAIL` only decides whether a failure is also a refusal. A message whose From header
-names several domains, is repeated or cannot be read never passes, and is held to the strictest policy among them.
+names several domains, is repeated or cannot be read never passes, and is held to the strictest policy among them. With
+the option on, a From header that cannot be read, names a domain that is no DNS name, or lists more than five domains is
+refused whatever the policies are, because one of them could not be looked up.
 See [Domain Verification](/docs/smtp-domains/domain-verification).
 
 ## Attachment Storage

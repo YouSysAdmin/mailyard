@@ -5,6 +5,7 @@ package server
 import (
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/yousysadmin/mailyard/internal/core/clientip"
 	"github.com/yousysadmin/mailyard/internal/core/env"
+	"github.com/yousysadmin/mailyard/internal/domain"
 )
 
 // sensitivePathPrefixes name the URL subtrees where the URL ITSELF is a
@@ -94,6 +96,10 @@ func auditPath(c fiber.Ctx) string {
 // unlogged path. What the operator reads - method, route, status,
 // latency, caller - is all here. What is not here is the one thing
 // they cannot use and someone else could.
+//
+// streamedDownloads are logged here too, for another reason: the wrapped
+// logger reads the response body. Their URL is no secret, so the query
+// and the caller are kept.
 func redactURLs(log *slog.Logger, inner fiber.Handler) fiber.Handler {
 	prefixes := sensitivePathPrefixes()
 	for i, p := range prefixes {
@@ -116,7 +122,8 @@ func redactURLs(log *slog.Logger, inner fiber.Handler) fiber.Handler {
 			}
 		}
 
-		if !redact {
+		streamed := slices.ContainsFunc(streamedDownloads, func(p string) bool { return normalizePath(p) == path })
+		if !redact && !streamed {
 			return inner(c)
 		}
 
@@ -143,6 +150,12 @@ func redactURLs(log *slog.Logger, inner fiber.Handler) fiber.Handler {
 			slog.Int("status", status),
 			slog.Duration("latency", time.Since(start)),
 			slog.String("client_ip", clientip.From(c)),
+		}
+		if streamed {
+			attrs = append(attrs, slog.String("query", string(c.Request().URI().QueryString())))
+			if rc := domain.GetRequestContext(c); rc != nil {
+				attrs = append(attrs, slog.Any("context", rc))
+			}
 		}
 
 		switch {

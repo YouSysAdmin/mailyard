@@ -36,12 +36,14 @@ func ConsoleDocs() []apidoc.Route {
 			Responses:   []apidoc.Response{apidoc.Created("The result.", CampaignResponse{})},
 		},
 		{
-			Method:      "DELETE",
-			Path:        "/campaigns/:id",
-			Summary:     "Delete",
-			Description: "Needs the `campaigns:delete` permission.",
-			PathParams:  []apidoc.Param{{Name: "id"}},
-			Responses:   []apidoc.Response{apidoc.NoContent},
+			Method:  "DELETE",
+			Path:    "/campaigns/:id",
+			Summary: "Delete",
+			Description: "Only a draft, or a cancelled campaign none of whose messages was sent or is " +
+				"still waiting. Anything else answers 409, because the unsubscribe links in " +
+				"delivered mail need the campaign. Needs the `campaigns:delete` permission.",
+			PathParams: []apidoc.Param{{Name: "id"}},
+			Responses:  []apidoc.Response{apidoc.NoContent, apidoc.Conflict},
 		},
 		{
 			Method:      "GET",

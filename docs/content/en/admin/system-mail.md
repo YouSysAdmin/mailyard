@@ -74,6 +74,7 @@ Platform mail being off never breaks a flow, it only changes the hand-off:
 |---------------------------------------------------------------|------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------|
 | [Project invitations](/docs/projects/members-and-invitations) | The invitee is emailed the accept link. The link is still returned to the inviter as a backup. | The link is returned to the inviter, who passes it along out of band.                                                           |
 | Password reset                                                | Users can reset their own password from the sign-in page.                                      | The endpoint reports that the feature is unavailable and the sign-in page hides the link. An admin resets the password instead. |
+| Address confirmation at [signup](/docs/admin/user-management#reclaim-an-account) | The account signs in once the mailed link is confirmed. | The account signs in at once and its address stays unproven, so an identity provider sign-in is not linked to it. |
 
 The create-invitation response carries `emailed: true|false` so a client can tell which happened.
 

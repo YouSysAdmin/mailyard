@@ -125,6 +125,11 @@ type Email struct {
 	// send belongs to, empty for an unscoped send.
 	UnsubscribeListID string `json:"unsubscribe_list_id,omitempty"`
 
+	// CampaignID names the campaign that queued this message, empty for
+	// any other send. It outlives the campaign, so mail of a deleted
+	// campaign is never taken for transactional.
+	CampaignID string `json:"-"`
+
 	// Tracked records that this message went out with tracking
 	// applied. Without it a zero OpenCount cannot be told apart from
 	// tracking never having been asked for.

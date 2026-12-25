@@ -32,7 +32,7 @@ func TestACancelledEmailSettlesItsCampaign(t *testing.T) {
 		t.Fatalf("seed message: %v", err)
 	}
 
-	if ok, err := s.QueueMessage(ctx, m.ID, emailID); err != nil || !ok {
+	if ok, err := s.QueueMessage(ctx, m.ID, emailID, "ada@x.test"); err != nil || !ok {
 		t.Fatalf("queue: %v %v", ok, err)
 	}
 
@@ -76,7 +76,7 @@ func TestQueueingDoesNotOverwriteACancel(t *testing.T) {
 		t.Fatalf("skip: %v", err)
 	}
 
-	ok, err := s.QueueMessage(ctx, m.ID, ids.New())
+	ok, err := s.QueueMessage(ctx, m.ID, ids.New(), "ada@x.test")
 	if err != nil {
 		t.Fatalf("queue: %v", err)
 	}

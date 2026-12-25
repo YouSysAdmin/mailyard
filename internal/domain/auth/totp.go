@@ -269,13 +269,16 @@ func (h *Handler) verifyTOTP(encSecret, code string) (step uint64, ok bool) {
 // than verifyTOTP directly - a validated-but-unclaimed code is
 // exactly the replay this exists to stop.
 func (h *Handler) consumeTOTP(ctx context.Context, userID, encSecret, code string) bool {
-	if h.factorLocked(ctx, userID) {
+	reserved, last := h.reserveFactor(ctx, userID)
+	if !reserved {
 		return false
 	}
 
 	step, ok := h.verifyTOTP(encSecret, code)
 	if !ok {
-		h.recordFactorFailure(ctx, userID)
+		if last {
+			warnFactorLocked(userID)
+		}
 
 		return false
 	}
@@ -283,39 +286,32 @@ func (h *Handler) consumeTOTP(ctx context.Context, userID, encSecret, code strin
 	return h.claimStep(ctx, userID, step)
 }
 
-// factorLocked reports whether the second factor is in a lockout.
-// Locked is refused BEFORE the code is looked at, so a right guess
-// during the lockout learns nothing. Same answer as a wrong code: the
-// caller already holds the password, and telling them the factor is
-// locked tells them their guesses are being counted.
-func (h *Handler) factorLocked(ctx context.Context, userID string) bool {
-	until, err := h.Runtime.Store.User.TOTPLockedUntil(ctx, userID)
+// reserveFactor counts one code, authenticator or recovery, before it is
+// evaluated. reserved is false while the second factor is in a lockout,
+// last says a wrong code to this attempt starts one. Locked is refused
+// BEFORE the code is looked at, so a right guess during the lockout
+// learns nothing. Same answer as a wrong code: the caller already holds
+// the password, and telling them the factor is locked tells them their
+// guesses are being counted.
+func (h *Handler) reserveFactor(ctx context.Context, userID string) (reserved, last bool) {
+	reserved, last, err := h.Runtime.Store.User.ReserveTOTPAttempt(ctx, userID, totpMaxFailures, totpLockout)
 	if err != nil {
-		slog.Error("auth: totp lock read failed", "user_id", userID, "err", err)
+		slog.Error("auth: totp attempt count failed", "user_id", userID, "err", err)
 
-		return true
+		return false, false
 	}
 
-	if until != nil && time.Now().Before(*until) {
-		slog.Warn("auth: totp refused, factor is locked", "user_id", userID, "until", until)
-
-		return true
+	if !reserved {
+		slog.Warn("auth: totp refused, factor is locked", "user_id", userID)
 	}
 
-	return false
+	return reserved, last
 }
 
-// recordFactorFailure counts one wrong code, authenticator or recovery.
-func (h *Handler) recordFactorFailure(ctx context.Context, userID string) {
-	locked, err := h.Runtime.Store.User.RecordTOTPFailure(ctx, userID, totpMaxFailures, totpLockout)
-	if err != nil {
-		slog.Error("auth: totp failure count failed", "user_id", userID, "err", err)
-	}
-
-	if locked {
-		slog.Warn("auth: totp locked after repeated wrong codes",
-			"user_id", userID, "failures", totpMaxFailures, "for", totpLockout)
-	}
+// warnFactorLocked logs the wrong code that locked the factor.
+func warnFactorLocked(userID string) {
+	slog.Warn("auth: totp locked after repeated wrong codes",
+		"user_id", userID, "failures", totpMaxFailures, "for", totpLockout)
 }
 
 // clearFactorFailures forgets the count after a right code.

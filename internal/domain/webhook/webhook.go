@@ -103,6 +103,12 @@ func (s *Store) List(ctx context.Context, projID string) ([]*whmodel.Webhook, er
 	return out, rows.Err()
 }
 
+// ListIDs returns the ids of projID's webhooks in the order of List, at most
+// limit of them.
+func (s *Store) ListIDs(ctx context.Context, projID string, limit int) ([]string, error) {
+	return s.QueryIDs(ctx, `SELECT id FROM webhooks WHERE project_id = ? ORDER BY created_at ASC, id ASC LIMIT ?`, projID, limit)
+}
+
 // Put inserts the webhook, or updates the row when its id already
 // exists.
 func (s *Store) Put(ctx context.Context, h *whmodel.Webhook) error {

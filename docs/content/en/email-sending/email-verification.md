@@ -56,8 +56,9 @@ cached `valid` cannot outlive a suppression you added a second ago.
 
 ## Cache behavior
 
-- The **intrinsic** result (syntax, disposable, role, MX) is cached in process memory per address, and MX answers are
-  cached per domain (`email_verify.cache_ttl`, `email_verify.mx_cache_ttl`). The same address and domain are not
+- The **intrinsic** result (syntax, disposable, role, MX) is cached in process memory per project and address, and MX
+  answers are cached per domain (`email_verify.cache_ttl`, `email_verify.mx_cache_ttl`). `cached` and `checked_at`
+  only ever describe an earlier check your own project made. The same address and domain are not
   re-checked on every call. On a multi-node deployment each node keeps its own cache.
 - The **per-project** flags (`suppressed`, `previously_bounced`) are always re-evaluated on each request and layered
   onto the (possibly cached) intrinsic result, so they reflect your current state even on a cache hit.

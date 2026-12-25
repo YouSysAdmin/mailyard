@@ -62,9 +62,20 @@ type User struct {
 	// (admin, invitation, OIDC, bootstrap) sets it true at creation -
 	// the zero value is deliberately the locked state, so a creation
 	// site that forgets the field fails closed.
-	EmailVerified bool   `json:"email_verified"`
-	TOTPSecret    string `json:"-"`
-	TOTPEnabled   bool   `json:"totp_enabled"`
+	//
+	// It says the account MAY SIGN IN, not that the address is proven:
+	// signup on an install that cannot send mail sets it too.
+	EmailVerified bool `json:"email_verified"`
+
+	// EmailProven is TRUE once somebody showed that the holder of this
+	// account owns its address: a confirmation link taken with the
+	// password, a mailed reset, an identity provider, or an
+	// administrator. An identity provider links to an existing account
+	// by address only when it is set, since whoever typed the address at
+	// signup chose the password.
+	EmailProven bool   `json:"email_proven"`
+	TOTPSecret  string `json:"-"`
+	TOTPEnabled bool   `json:"totp_enabled"`
 
 	// PasskeyCount is resolved when the row is read and never stored,
 	// like a contact's suppressed flag. The admin user list needs it

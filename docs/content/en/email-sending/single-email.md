@@ -171,8 +171,8 @@ curl -X POST https://mail.example.com/api/v1/emails/send \
 
 A key whose first request never finished - the process stopped mid-send - is held for five minutes at most, after
 which the next request carrying it is treated as the first. A replay hands the message back only to a caller holding
-`emails:read`, and never to a sandbox credential, since the key is shared by the whole project. The key is scoped to the project and forgotten after a
-day. It applies to `/emails/send` and `/emails/send-template`.
+`emails:read`, since the key is shared by the whole project. The key is scoped to the project and forgotten after a
+day. A [sandbox capture](/docs/email-sending/sandbox) keeps its keys apart, so one never answers for a real send. It applies to `/emails/send` and `/emails/send-template`.
 A batch is its own unit and does not take one.
 
 ## What comes back

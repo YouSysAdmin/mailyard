@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -202,6 +203,12 @@ func (h *Handler) Update(c fiber.Ctx) error {
 		}
 	}
 
+	if movesStoredPassword(&before, srv, in.Password) {
+		return response.BadRequestFields(c, errPasswordForNewHost, []validation.FieldError{
+			{Field: "password", Rule: "required", Message: errPasswordForNewHost},
+		})
+	}
+
 	if ok, resp := h.refusePrivateTarget(c, srv); !ok {
 		return resp
 	}
@@ -265,6 +272,23 @@ func (h *Handler) answerServer(c fiber.Ctx, projID, id string) error {
 	}
 
 	return response.Success(c, ServerResponse{SMTPServer: srv})
+}
+
+// errPasswordForNewHost refuses a PATCH that would send the stored
+// password to an address it was not entered for.
+const errPasswordForNewHost = "password is required when the host or port changes"
+
+// movesStoredPassword reports whether a PATCH carries no password and
+// points a row that has one at another host or port. The next test or
+// delivery would hand the stored password to whoever runs that host,
+// and no read ever returns it. Values are compared, not the presence of
+// the fields, because the console sends the whole form.
+func movesStoredPassword(before, after *ssmodel.Server, password *string) bool {
+	if before.Password == "" || (password != nil && *password != "") {
+		return false
+	}
+
+	return !strings.EqualFold(before.Host, after.Host) || before.Port != after.Port
 }
 
 // errNodeDial refuses a PATCH that would rewrite how a relay node's row

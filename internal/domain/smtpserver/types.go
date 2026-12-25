@@ -69,7 +69,8 @@ type createInput struct {
 // updateInput is the PATCH body. Empty strings leave the field
 // unchanged, so a password can be rotated but never blanked through
 // PATCH (delete and recreate the server for that). An empty username
-// is the exception and clears the login.
+// is the exception and clears the login. A changed host or port needs
+// the password again, see movesStoredPassword.
 type updateInput struct {
 	Name          string    `json:"name"           validate:"omitempty,min=1,max=100" normalize:"trim"`
 	Host          string    `json:"host"           validate:"omitempty,hostname_rfc1123"  normalize:"normalize"`

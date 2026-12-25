@@ -30,8 +30,9 @@ type Handler struct {
 	Runtime *env.Runtime
 
 	// enrolMu serialises Register on this node: hostname uniqueness is
-	// checked across two tables, which no index can span. Two nodes
-	// enrolling the same host at once remain a race.
+	// read off the server rows, where a node and an ordinary server may
+	// share a host, so no index holds it. Two API nodes enrolling the
+	// same host at once remain a race, and a harmless one.
 	enrolMu sync.Mutex
 
 	// CA signs and forgets node identities. NIL is an ordinary state,

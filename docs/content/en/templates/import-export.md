@@ -82,6 +82,9 @@ trimmed and lowercased, version numbers may not be negative, and every subject a
 version number named twice, a language named twice in one version, or more than one active version is refused with
 `400`. A `version` of `0` is numbered after the highest one the document names.
 
+Each version that carries a stylesheet creates one, and they count towards the
+[500 a project may hold](/docs/templates/stylesheets). An import that would go past it is refused with `429`.
+
 The import is one transaction. A failure leaves nothing behind, so the same document can simply be sent again.
 
 {{< callout type="note" >}}

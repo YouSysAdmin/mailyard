@@ -80,7 +80,7 @@ can serve all four and switch on `event` or on `data.status`:
 | `sender`        | The From address as accepted, which may carry a display name.                                                               |
 | `template_name` | Empty string when the message was not sent from a template.                                                                 |
 | `status`        | `queued`, `sent`, `failed` or `suppressed`. Matches the event.                                                              |
-| `error_message` | Why delivery failed. Empty on the non-failure events.                                                                       |
+| `error_message` | Why delivery failed. Empty on the non-failure events. A shared pool server is never named here.                              |
 | `attempts`      | Attempts made. On `email.failed` this is the last one.                                                                      |
 | `sent_at`       | `null` until the message is sent.                                                                                           |
 

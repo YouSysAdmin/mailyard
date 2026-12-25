@@ -10,6 +10,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 
+	"github.com/yousysadmin/mailyard/internal/core/clientip"
 	"github.com/yousysadmin/mailyard/internal/core/env"
 )
 
@@ -100,4 +101,45 @@ func limitedGet(t *testing.T, app *fiber.App, path, who string) *httptestResult 
 	body, _ := io.ReadAll(res.Body)
 
 	return &httptestResult{status: res.StatusCode, retryAfter: res.Header.Get(fiber.HeaderRetryAfter), body: body}
+}
+
+// The sign-in budget judges an IPv6 caller by its /64, so rotating
+// through one is not a budget per address.
+func TestTheSignInBudgetJudgesIPv6ByItsSlash64(t *testing.T) {
+	rt := &env.Runtime{Config: &env.Config{RateLimit: env.RateLimitConfig{Enabled: true, LoginPerMinute: 2}}}
+	res, err := clientip.New([]string{"0.0.0.0/32"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app := fiber.New()
+	app.Use(func(c fiber.Ctx) error {
+		res.Stamp(c)
+
+		return c.Next()
+	})
+	app.Get("/x", loginPerMinute(rt), func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
+
+	for _, tc := range []struct {
+		from string
+		want int
+	}{
+		{"2001:db8:1:2::1", 200},
+		{"2001:db8:1:2::2", 200},
+		{"2001:db8:1:2:ffff::3", 429},
+		{"2001:db8:1:3::1", 200},
+		{"203.0.113.5", 200},
+	} {
+		req := httptest.NewRequest("GET", "/x", nil)
+		req.Header.Set("X-Forwarded-For", tc.from)
+		got, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_ = got.Body.Close()
+		if got.StatusCode != tc.want {
+			t.Errorf("%s answered %d, want %d", tc.from, got.StatusCode, tc.want)
+		}
+	}
 }

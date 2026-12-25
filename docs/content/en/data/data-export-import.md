@@ -190,13 +190,28 @@ The project header is optional only if you belong to exactly one project. With s
         "webhooks": [],
         "smtp_servers": [],
         "domains": [],
-        "senders": []
+        "senders": [],
+        "truncated": []
     }
 }
 ```
 
-Contacts and subscribers are walked in pages internally, so an export is complete regardless of how large those tables
-are.
+The document is streamed while it is read, so its size is not known up front and the response carries no
+`Content-Length`.
+
+A section holds at most 50,000 rows. One that has more is cut there and **named in `truncated`**, so check that list
+before treating a file as complete: an empty `truncated` means every section is whole. For contacts, subscribers or
+suppressions beyond that, page through their own list endpoints.
+
+If something fails part way, the connection is closed before the document ends. The download then errors or is not valid
+JSON, and is never a shorter file that looks complete.
+
+## Limits
+
+An export has to be read and downloaded within two minutes.
+
+A project runs at most two exports at a time, its audit log export included, and one server process at most eight. Past
+the first the answer is `429`, past the second `503`. Both carry `Retry-After`.
 
 {{< callout type="info" title="Secrets are not included" >}}
 SMTP passwords, API key hashes, and TOTP seeds are omitted - the models carry `json:"-"`

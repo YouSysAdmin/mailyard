@@ -58,7 +58,8 @@ the From domain, as in `dmarc=fail (p=reject) header.from=secure.example.com`.
 
 Mailyard refuses a message on authentication failure only when **both** conditions hold: the policy that applies to the
 sender's domain is `p=reject`, and
-`MAILYARD_INBOUND_REJECT_ON_DMARC_FAIL=true`. The default is to accept and record, because silently dropping mail is the
+`MAILYARD_INBOUND_REJECT_ON_DMARC_FAIL=true`. With the option on, a From header that hides whose policy applies is refused
+too, see [Domain Verification](/docs/smtp-domains/domain-verification). The default is to accept and record, because silently dropping mail is the
 most damaging thing a receiver can do, and ordinary forwarding breaks SPF as a matter of course. Look at what your real
 traffic scores before turning refusal on.
 

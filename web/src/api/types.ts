@@ -15,6 +15,9 @@ export interface User {
   admin: boolean
   disabled: boolean
   email_verified?: boolean
+  // Whether the address was ever shown to belong to the person who
+  // holds the account. An identity provider links by address only then.
+  email_proven?: boolean
   totp_enabled?: boolean
   // Resolved server-side on every read, so the admin list can disable
   // a reset button that would have nothing to do.
@@ -147,6 +150,9 @@ export interface RelayNode {
   port: number
   status: 'enabled' | 'disabled' | 'invalid' | 'pending'
   alive: boolean
+  // When a platform administrator suspended this project's node. The
+  // project cannot approve or remove it until that is lifted.
+  platform_suspended_at?: string
   // The receiving half, for a node that also runs an MX.
   //
   // inbound_enabled and inbound_queued are what the node reports.

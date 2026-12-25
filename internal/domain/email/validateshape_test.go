@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yousysadmin/mailyard/internal/core/env"
 )
@@ -65,5 +66,24 @@ func TestReplyToIsAFieldNotAHeader(t *testing.T) {
 
 	if got := withDisplayRecipients(r)[HeaderReplyTo]; got != r.ReplyTo {
 		t.Fatalf("reply_to rides in the header map as %q, want %q", got, r.ReplyTo)
+	}
+}
+
+// A waiting message holds its daily partition, so a send_at past the
+// horizon is refused and one inside it is not.
+func TestSendAtHasAHorizon(t *testing.T) {
+	s := &Service{Sending: env.SendingConfig{MaxRecipients: 2}}
+	at := func(ahead time.Duration) error {
+		return s.ValidateShape(&SendRequest{From: "a@example.com", To: []string{"b@example.com"},
+			Subject: "s", Text: "t", SendAt: new(time.Now().UTC().Add(ahead))})
+	}
+
+	if err := at(maxScheduleAhead - time.Hour); err != nil {
+		t.Errorf("inside the horizon: %v", err)
+	}
+
+	err := at(maxScheduleAhead + time.Hour)
+	if _, ok := errors.AsType[*RequestError](err); !ok || !strings.Contains(err.Error(), "90 days") {
+		t.Errorf("past the horizon: got %v, want a request error naming 90 days", err)
 	}
 }

@@ -181,6 +181,11 @@ module Mailyard
       @t.request("POST", "/admin/relay-nodes/#{esc(id)}/approve", body: nil, query: query)
     end
 
+    # Lift a platform suspension
+    def lift_suspension_admin_relay_node(id, **query)
+      @t.request("POST", "/admin/relay-nodes/#{esc(id)}/lift-suspension", body: nil, query: query)
+    end
+
     # Suspend
     def suspend_admin_relay_node(id, **query)
       @t.request("POST", "/admin/relay-nodes/#{esc(id)}/suspend", body: nil, query: query)
@@ -269,6 +274,16 @@ module Mailyard
     # Reset t o t p
     def delete_admin_user2fa(id, **query)
       @t.request("DELETE", "/admin/users/#{esc(id)}/2fa", body: nil, query: query)
+    end
+
+    # Identities
+    def list_admin_user_identities(id, **query)
+      @t.request("GET", "/admin/users/#{esc(id)}/identities", body: nil, query: query)
+    end
+
+    # Unlink identity
+    def delete_admin_user_identity(id, provider_id, **query)
+      @t.request("DELETE", "/admin/users/#{esc(id)}/identities/#{esc(provider_id)}", body: nil, query: query)
     end
 
     # Reset passkeys

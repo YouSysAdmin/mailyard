@@ -179,7 +179,10 @@ aggregated as the send runs, so they survive the tracking-event retention sweep.
 | `GET /api/v1/campaigns/{id}/messages`   | The per-recipient rows, with addresses. `?email=` answers one subscriber's row |
 | `GET /api/v1/campaigns/{id}/analytics`  | Per-link click tallies and daily series. `from` and `to` bound the series |
 | `POST /api/v1/campaigns/{id}/preview`   | Render the message one subscriber would get                               |
-| `DELETE /api/v1/campaigns/{id}`         | Remove the campaign and its messages                                      |
+| `DELETE /api/v1/campaigns/{id}`         | Remove a draft, or a campaign cancelled before anything was sent          |
+
+A cancelled campaign with a message that was sent, or is still waiting to be, cannot be deleted and answers `409`: the
+unsubscribe link in delivered mail needs it.
 
 ### Preview
 

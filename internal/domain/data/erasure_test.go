@@ -50,6 +50,23 @@ func (f fakeSuppressions) PurgeForAddress(_ context.Context, _, email string) (i
 	return 1, nil
 }
 
+type fakeCampaigns struct {
+	store.CampaignStore
+	rec *erasureCalls
+}
+
+func (f fakeCampaigns) ForgetRecipient(_ context.Context, _, email string) (int64, error) {
+	f.rec.calls = append(f.rec.calls, "messages:"+email)
+
+	return 1, nil
+}
+
+func (f fakeCampaigns) ForgetAllRecipients(context.Context, string) (int64, error) {
+	f.rec.calls = append(f.rec.calls, "messages:all")
+
+	return 1, nil
+}
+
 type fakeEmails struct {
 	store.EmailStore
 	rec *erasureCalls
@@ -84,6 +101,7 @@ func erasureApp(rec *erasureCalls) *fiber.App {
 		Contact:     fakeContacts{rec: rec},
 		Suppression: fakeSuppressions{rec: rec},
 		Email:       fakeEmails{rec: rec},
+		Campaign:    fakeCampaigns{rec: rec},
 	}}}
 	app := fiber.New()
 	app.Use(func(c fiber.Ctx) error {
@@ -107,16 +125,16 @@ func TestAnErasureOfEverythingNeedsConfirmAll(t *testing.T) {
 	}{
 		{"contacts, empty body", "/contacts", `{}`, 400, ""},
 		{"contacts, confirm false", "/contacts", `{"confirm_all": false}`, 400, ""},
-		{"contacts, confirm all", "/contacts", `{"confirm_all": true}`, 200, "contacts:all"},
+		{"contacts, confirm all", "/contacts", `{"confirm_all": true}`, 200, "contacts:all messages:all"},
 		{"contacts, one address", "/contacts", `{"email": "Ada@X.test"}`, 200,
-			"contacts:ada@x.test suppressions:ada@x.test"},
+			"contacts:ada@x.test suppressions:ada@x.test messages:ada@x.test"},
 		{"contacts, an address wins over confirm", "/contacts", `{"email": "a@x.test", "confirm_all": true}`, 200,
-			"contacts:a@x.test suppressions:a@x.test"},
+			"contacts:a@x.test suppressions:a@x.test messages:a@x.test"},
 
 		{"emails, empty body", "/emails", `{}`, 400, ""},
 		{"emails, confirm all", "/emails", `{"confirm_all": true}`, 200, "emails:all"},
 		{"emails, older than", "/emails", `{"older_than_days": 30}`, 200, "emails:older"},
-		{"emails, one address", "/emails", `{"email": "Ada@X.test"}`, 200, "emails:ada@x.test"},
+		{"emails, one address", "/emails", `{"email": "Ada@X.test"}`, 200, "emails:ada@x.test messages:ada@x.test"},
 	}
 	for _, tc := range cases {
 		rec := &erasureCalls{}

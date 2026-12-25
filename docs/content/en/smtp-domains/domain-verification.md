@@ -18,8 +18,9 @@ It is a per-project claim, not a global one. A domain another project verified i
 one is, with the same message.
 
 Until a claim verifies it holds nothing: several projects may claim the same name, and the first to pass the TXT check
-owns it. Verifying removes the other projects' unverified claims of that name and of every name below it, since none of
-them could verify any more. A trailing dot is dropped - `example.com.` is the same claim as `example.com`.
+owns it. Verifying removes the other projects' unverified claims of that name and of every name below it. A name another
+project already verified can be claimed too, and is refused at **verify** unless the domain has changed hands, see
+[When a domain changes hands](#when-a-domain-changes-hands). A trailing dot is dropped - `example.com.` is the same claim as `example.com`.
 
 A claim covers **subdomains**. Verifying `example.com` is enough to send as
 `news@mail.example.com` and to receive mail addressed there. Matching is by whole labels, so `evilexample.com` is not
@@ -99,6 +100,11 @@ yours while publishing no SPF record at all, and sending does not wait on them.
 | TXT  | `yourdomain.com` | `mailyard-verification=<verification_token>` |
 
 Nothing else works until this resolves. Inbound routing and DKIM signing both key off it.
+
+{{< callout type="warning" title="Keep the ownership record published" >}}
+It is not a one-time code. Once the record is gone, the next **Verify** un-verifies the domain, and another project that
+publishes its own record for the domain takes it over, as described below.
+{{< /callout >}}
 
 ## 2. DKIM (strongly recommended)
 
@@ -199,6 +205,31 @@ the next run. No answer is not a missing record: when DNS cannot be reached for 
 
 DNS changes take time to propagate. If a record you just published is not found, wait and run it again.
 
+### When a domain changes hands
+
+A domain can move to somebody who has a project of their own here, while the former project still holds it verified. The
+new owner claims the name, publishes the ownership record of that claim, removes the one the former project published,
+and runs verify. The domain is taken over when both hold:
+
+- the claim's own ownership record is published, and
+- DNS answers that the ownership record is gone for every verified domain another project holds at the name, above it or
+  below it.
+
+Otherwise verify answers `409`, and `503` when DNS does not answer. Either way nothing changes, so a claim that proves
+nothing takes nothing from anybody.
+
+The former project loses the name and every name below it that it had verified. They stay in its list as unverified
+claims, its mail from them is refused, queued mail included, and their shares and signing keys are deleted. Inbound mail
+goes to the new project, within about 30 seconds on every node.
+
+It is told about it: a `domain.lost` entry per domain in its audit log, an error among its notifications, and a mail to
+its owners and its alert address. None of them names the project that took the domain over.
+
+Proving `mail.example.com` takes that name only. A project that holds `example.com` keeps it, without the proved name.
+
+Nothing checks a verified domain again on its own. Until somebody runs verify, a project keeps a domain whose record is
+gone.
+
 ## Inbound authentication
 
 The MX listener authenticates every message it receives, independently of everything above. Those records are about mail
@@ -224,7 +255,12 @@ like.
 
 The verdict is also written into the message as an RFC 8601
 `Authentication-Results` header. Any such header supplied by the sender is replaced, since only the receiver can produce
-a real one.
+a real one. A domain in it that is not a host name is left out, and the result stands without it.
+
+A message is never `aligned` when `From`, `To`, `Cc`, `Reply-To`, `Subject`, `Date`, `Message-ID`, `MIME-Version`,
+`Content-Type` or `Content-Transfer-Encoding` is repeated, or written with a space before the colon. A signature covers
+one instance of a header, and the one shown could be another. Mail this platform signs names each signed header twice, so
+adding a second one breaks the signature for every receiver.
 
 Messages are stored regardless of the verdict. To also refuse mail that the sender's own domain says should be refused:
 
@@ -234,7 +270,9 @@ inbound:
 ```
 
 That refuses a message at SMTP time only when the From domain published
-`p=reject` **and** nothing it vouches for passed. Off by default, because silently dropping mail is the most damaging
+`p=reject` **and** nothing it vouches for passed. A message whose From header keeps a domain out of that lookup is refused
+as well: a header that cannot be read, a domain that is no DNS name, or more than five domains. DNS not answering is not
+such a case, and the message is accepted unless another domain in the header publishes `p=reject`. Off by default, because silently dropping mail is the most damaging
 thing a receiver can do and forwarded mail fails SPF as a matter of routine. Turn it on after looking at what your real
 traffic scores.
 
@@ -276,8 +314,8 @@ It sees the domain under **Shared with this project** with the owner's name, and
 
 Sharing a domain shares its whole zone, including subdomains the owner verified separately. Sharing again is a no-op.
 
-A verified domain holds its zone for its project: no other project can add or verify a name under it, or a name above
-one it holds. If another project needs a subdomain, the owner verifies it and shares it - or shares the apex.
+A verified domain holds its zone for its project: while its ownership record is published, no other project can verify a
+name under it, or a name above one it holds. If another project needs a subdomain, the owner verifies it and shares it - or shares the apex.
 
 ```
 GET    /api/v1/domains/{id}/grants

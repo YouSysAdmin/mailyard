@@ -556,8 +556,15 @@ func (h *Handler) PasskeyLoginFinish(c fiber.Ctx) error {
 		return response.Unauthorized(c, "passkey sign-in failed")
 	}
 
-	if err := h.startSession(c, matched, ""); err != nil {
+	opened, err := h.startSession(c, matched, "")
+	if err != nil {
 		return response.Internal(c, err)
+	}
+
+	if !opened {
+		h.recordLoginFailure(c, matched, matched.Email, credentialsChanged)
+
+		return response.Unauthorized(c, "passkey sign-in failed")
 	}
 
 	// Best effort from here: the sign-in has already succeeded, and

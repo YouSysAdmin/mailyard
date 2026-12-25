@@ -46,6 +46,7 @@ func (h *Handler) List(c fiber.Ctx) error {
 
 		if srv != nil {
 			v.Host, v.Port, v.Status = srv.Host, srv.Port, srv.Status
+			v.PlatformSuspendedAt = srv.PlatformSuspendedAt
 		}
 
 		if n.ProjectID != "" {
@@ -138,15 +139,60 @@ func (h *Handler) Suspend(c fiber.Ctx) error {
 
 	// Suspending and removing do cross the tenancy line, on purpose:
 	// an operator has to be able to stop a machine that is sending
-	// badly from their installation, whoever enrolled it.
-	if err := h.setStatus(c, node, srv.ID,
-		ssmodel.StatusDisabled, "suspended by an administrator"); err != nil {
-		return response.Internal(c, err)
+	// badly from their installation, whoever enrolled it. A project's
+	// node is suspended beside the project's own status, or the project
+	// would undo it by approving the node again.
+	if node.Platform() {
+		if err := h.Runtime.Store.SharedSMTP.SetStatus(c.Context(), srv.ID,
+			ssmodel.StatusDisabled, "suspended by an administrator", nil); err != nil {
+			return response.Internal(c, err)
+		}
+	} else {
+		found, err := h.Runtime.Store.SMTPServer.SuspendByPlatform(c.Context(), node.ProjectID, srv.ID)
+		if err != nil {
+			return response.Internal(c, err)
+		}
+
+		if !found {
+			return response.NotFound(c, "relay node has no server row")
+		}
 	}
 
 	h.log().Info("relay node suspended", "node_id", node.ID, "host", srv.Host)
 
 	return response.Success(c, StatusResponse{Status: ssmodel.StatusDisabled})
+}
+
+// LiftSuspension takes back a platform suspension of a project's node,
+// and only that. The node returns to the status its project left it in,
+// so one the project never approved is still waiting for the project.
+func (h *Handler) LiftSuspension(c fiber.Ctx) error {
+	node, srv, resp, ok := h.adminNode(c)
+	if !ok {
+		return resp
+	}
+
+	if node.Platform() {
+		return response.BadRequest(c, "this is a platform node, approve it to put it back into service")
+	}
+
+	if err := h.Runtime.Store.SMTPServer.LiftPlatformSuspension(c.Context(), node.ProjectID, srv.ID); err != nil {
+		return response.Internal(c, err)
+	}
+
+	fresh, err := h.serverFor(c.Context(), node)
+	if err != nil {
+		return response.Internal(c, err)
+	}
+
+	if fresh == nil {
+		return response.NotFound(c, "relay node has no server row")
+	}
+
+	h.log().Info("relay node suspension lifted",
+		"node_id", node.ID, "project_id", node.ProjectID, "host", srv.Host, "status", fresh.Status)
+
+	return response.Success(c, StatusResponse{Status: fresh.Status})
 }
 
 // Delete unrolls a node.
@@ -267,18 +313,6 @@ func (h *Handler) forgetIssued(c fiber.Ctx, nodeID string) {
 		h.log().Warn("relay node: could not forget the issued certificate",
 			"node_id", nodeID, "err", err)
 	}
-}
-
-// setStatus writes to whichever table holds this node's delivery row.
-// Which one follows from the node's project scope and from nothing
-// else - the same rule serverFor uses to read it.
-func (h *Handler) setStatus(c fiber.Ctx, node *nodemodel.Node, serverID, status, reason string) error {
-	if node.Platform() {
-		return h.Runtime.Store.SharedSMTP.SetStatus(c.Context(), serverID, status, reason, nil)
-	}
-
-	return h.Runtime.Store.SMTPServer.SetStatus(c.Context(),
-		node.ProjectID, serverID, status, reason, nil)
 }
 
 // adminNode resolves :id into a node and its delivery row.

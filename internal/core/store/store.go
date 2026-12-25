@@ -141,8 +141,11 @@ type OAuthProviderStore interface {
 type OAuthIdentityStore interface {
 	GetBySubject(ctx context.Context, providerID, subject string) (*oauthprovider.Identity, error)
 	ListForUser(ctx context.Context, userID string) ([]*oauthprovider.Identity, error)
+
+	// Link binds the pair to the user, or refreshes it. A second subject
+	// of one provider on one account is a unique violation.
 	Link(ctx context.Context, id *oauthprovider.Identity) error
-	Unlink(ctx context.Context, userID, providerID string) error
+	Unlink(ctx context.Context, userID, providerID string) (bool, error)
 }
 
 // AnalyticsStore answers cross-table reporting questions. Read-only:
@@ -196,7 +199,11 @@ type ContactStore interface {
 type SessionStore interface {
 	Get(ctx context.Context, id string) (*session.Session, error)
 	ListForUser(ctx context.Context, userID string, now time.Time) ([]*session.Session, error)
-	Put(ctx context.Context, m *session.Session) error
+
+	// Open inserts the session of a sign-in that was judged on u, and is
+	// false when the account's password, second factor or enabled state
+	// is no longer what u says.
+	Open(ctx context.Context, m *session.Session, u *user.User) (bool, error)
 	Revoke(ctx context.Context, userID, id string) (bool, error)
 	RevokeOthers(ctx context.Context, userID, keepID string) (int64, error)
 	RevokeAllForUser(ctx context.Context, userID string) (int64, error)
@@ -236,9 +243,14 @@ type AuditStore interface {
 	// the filter is ignored there.
 	ListForActor(ctx context.Context, actorID string, f AuditFilter) ([]*audit.Event, error)
 	ListSecurity(ctx context.Context, f AuditFilter) ([]*audit.Event, error)
-	ExportProject(ctx context.Context, projID string, from, to time.Time, limit int) ([]*audit.Event, error)
-	ExportForActor(ctx context.Context, actorID string, from, to time.Time, limit int) ([]*audit.Event, error)
-	ExportSecurity(ctx context.Context, from, to time.Time, limit int) ([]*audit.Event, error)
+
+	// The exports are bounded by limit and by the size of the text, and
+	// report when it was the size that ended them.
+	ExportProject(ctx context.Context, projID string, from, to time.Time, limit int) ([]*audit.Event, bool, error)
+	ExportForActor(ctx context.Context, actorID string, from, to time.Time, limit int) ([]*audit.Event, bool, error)
+	ExportSecurity(ctx context.Context, from, to time.Time, limit int) ([]*audit.Event, bool, error)
+
+	// PurgeOlderThan trims the trail, unscoped.
 	PurgeOlderThan(ctx context.Context, before time.Time) (int64, error)
 }
 
@@ -402,21 +414,18 @@ type UserStore interface {
 	// validity.
 	ClaimTOTPStep(ctx context.Context, userID string, step uint64) (bool, error)
 
-	// TOTPLockedUntil answers when a locked second factor reopens, or
-	// nil when it is not locked. RecordTOTPFailure counts one wrong
-	// code and reports whether that one locked the factor for lock -
-	// the count is kept in the row for the same reason ClaimTOTPStep
-	// is, so two nodes see one count. ClearTOTPFailures is the reset
-	// on a right code.
-	TOTPLockedUntil(ctx context.Context, userID string) (*time.Time, error)
-	RecordTOTPFailure(ctx context.Context, userID string, limit int, lock time.Duration) (bool, error)
+	// ReserveTOTPAttempt counts one second-factor code before it is
+	// evaluated. reserved is false while the factor is locked, last says
+	// this attempt locks it for lock unless it turns out right. One
+	// conditional UPDATE, so a burst cannot outrun the count.
+	// ClearTOTPFailures is the reset on a right code.
+	ReserveTOTPAttempt(ctx context.Context, userID string, limit int, lock time.Duration) (reserved, last bool, err error)
 	ClearTOTPFailures(ctx context.Context, userID string) error
 
-	// The same three for the password. The per-IP limiter bounds one
+	// The same pair for the password. The per-IP limiter bounds one
 	// address, this bounds one account, and a guess spread across
 	// addresses meets the second where it walks past the first.
-	LoginLockedUntil(ctx context.Context, userID string) (*time.Time, error)
-	RecordLoginFailure(ctx context.Context, userID string, limit int, lock time.Duration) (bool, error)
+	ReserveLoginAttempt(ctx context.Context, userID string, limit int, lock time.Duration) (reserved, last bool, err error)
 	ClearLoginFailures(ctx context.Context, userID string) error
 
 	// Recovery codes stand in for the authenticator at sign-in. Replace
@@ -431,9 +440,20 @@ type UserStore interface {
 	RemainingRecoveryCodes(ctx context.Context, userID string) (int, error)
 	DeleteRecoveryCodes(ctx context.Context, userID string) error
 
-	// MarkEmailVerified flips the signup verification flag in place,
-	// so the confirm handler cannot lose a concurrent Put.
+	// MarkEmailVerified records a confirmed address in place, so the
+	// confirm handler cannot lose a concurrent Put. ResetPassword is the
+	// same with the password of a mailed reset. Neither touches the
+	// second factor or the passkeys, and an account that has one is not
+	// proven by either.
 	MarkEmailVerified(ctx context.Context, userID string) error
+	ResetPassword(ctx context.Context, userID, hash string) error
+
+	// Reclaim hands an account with an unproven address to the owner of
+	// that address: a new password, or none, and no passkey, second
+	// factor, recovery code or session left from before. For an
+	// administrator alone. False, with nothing written, when the address
+	// was already proven.
+	Reclaim(ctx context.Context, userID, hash string) (bool, error)
 
 	// SetPassword and SetTOTP write their own columns and nothing else.
 	// Put writes the whole row, so a handler that reads the user,
@@ -443,6 +463,10 @@ type UserStore interface {
 	// the intention.
 	SetPassword(ctx context.Context, userID, hash string) error
 	SetTOTP(ctx context.Context, userID, secret string, enabled bool) error
+
+	// ReplacePassword is SetPassword while oldHash is still the stored
+	// one, reporting false when it no longer is.
+	ReplacePassword(ctx context.Context, userID, oldHash, hash string) (bool, error)
 }
 
 // ProjectStore persists tenancy: projects, memberships, and
@@ -530,9 +554,21 @@ type SMTPServerStore interface {
 	// legitimately has a server id and no project - see the store.
 	GetAny(ctx context.Context, id string) (*smtpserver.Server, error)
 	List(ctx context.Context, projID string) ([]*smtpserver.Server, error)
+
+	// ListIDs is the ids in the order of List, at most limit of them.
+	ListIDs(ctx context.Context, projID string, limit int) ([]string, error)
 	Put(ctx context.Context, s *smtpserver.Server) error
 	Delete(ctx context.Context, projID, id string) error
 	SetStatus(ctx context.Context, projID, id, status, validationErr string, validatedAt *time.Time) error
+
+	// A platform administrator's suspension of a project's relay node,
+	// kept beside the project's own status. ApproveNode enables a node
+	// and DeleteUnlessSuspended removes its row, and both report false
+	// while the suspension stands.
+	ApproveNode(ctx context.Context, projID, id string) (bool, error)
+	DeleteUnlessSuspended(ctx context.Context, projID, id string) (bool, error)
+	SuspendByPlatform(ctx context.Context, projID, id string) (bool, error)
+	LiftPlatformSuspension(ctx context.Context, projID, id string) error
 
 	// RecordTest files a connection test, never moving a disabled
 	// server, and returns the status it left ("" for no such row).
@@ -682,6 +718,9 @@ type TemplateStore interface {
 	GetByName(ctx context.Context, projID, name string) (*template.Template, error)
 	List(ctx context.Context, projID string) ([]*template.Template, error)
 
+	// ListIDs is the ids in the order of List, at most limit of them.
+	ListIDs(ctx context.Context, projID string, limit int) ([]string, error)
+
 	// Find is List narrowed and optionally windowed, with the count of
 	// what the filter matches.
 	Find(ctx context.Context, projID string, f ListFilter) ([]*template.Template, int, error)
@@ -772,7 +811,16 @@ type TemplateStore interface {
 // StylesheetStore persists reusable CSS blocks.
 type StylesheetStore interface {
 	Get(ctx context.Context, projID, id string) (*stylesheet.Stylesheet, error)
-	List(ctx context.Context, projID string) ([]*stylesheet.Stylesheet, error)
+
+	// ListIDs is every id by name, at most limit, for a caller that
+	// reads the rows one at a time.
+	ListIDs(ctx context.Context, projID string, limit int) ([]string, error)
+
+	// Find is a window by name with the total, everything when limit is
+	// zero. It stops early once the CSS read passes maxBytes, always
+	// answering at least one row while there is one.
+	Find(ctx context.Context, projID string, limit, offset, maxBytes int) ([]*stylesheet.Stylesheet, int, error)
+	Count(ctx context.Context, projID string) (int, error)
 	Put(ctx context.Context, s *stylesheet.Stylesheet) error
 	Delete(ctx context.Context, projID, id string) error
 }
@@ -837,6 +885,11 @@ type EmailStore interface {
 	PutWithin(ctx context.Context, e *email.Email, hourly, daily int) (refused string, err error)
 	Reset(ctx context.Context, projID, id string, recipients []string) (bool, error)
 
+	// ResetCampaign is Reset for campaign mail. It puts the campaign
+	// message back to queued with it, and answers false when that
+	// message is gone.
+	ResetCampaign(ctx context.Context, projID, id string, recipients []string) (bool, error)
+
 	// Cancel takes a message out of the queue before a worker claims
 	// it, reporting whether it was still there to take. createdAt
 	// prunes the partition walk, off the row the caller just read.
@@ -873,11 +926,13 @@ type EmailStore interface {
 	// key - a message or a sandbox capture - or nothing while that
 	// request is still running. CompleteKey and CompleteSandboxKey
 	// record the result, ReleaseKey gives the key back after a send
-	// that failed, and PruneKeysBefore is the day-old sweep.
-	ReserveKey(ctx context.Context, projID, key string) (held email.KeyHolder, reserved bool, err error)
+	// that failed, and PruneKeysBefore is the day-old sweep. Captures and
+	// real sends are two ledgers: sandbox says which one, so a key a
+	// capture used never answers for a real message.
+	ReserveKey(ctx context.Context, projID, key string, sandbox bool) (held email.KeyHolder, reserved bool, err error)
 	CompleteKey(ctx context.Context, projID, key, emailID string) error
 	CompleteSandboxKey(ctx context.Context, projID, key, sandboxEmailID string) error
-	ReleaseKey(ctx context.Context, projID, key string) error
+	ReleaseKey(ctx context.Context, projID, key string, sandbox bool) error
 	PruneKeysBefore(ctx context.Context, before time.Time) (int64, error)
 	CountAllByStatus(ctx context.Context) (map[string]int, error)
 
@@ -1025,7 +1080,11 @@ type SubscriberStore interface {
 	Get(ctx context.Context, projID, id string) (*subscriber.Subscriber, error)
 	GetByEmail(ctx context.Context, projID, email string) (*subscriber.Subscriber, error)
 	List(ctx context.Context, projID, status, query string, limit, offset int) ([]*subscriber.Subscriber, error)
-	ListPage(ctx context.Context, projID string, limit, offset int) ([]*subscriber.Subscriber, error)
+
+	// ListAfter is the next subscribers past cur, oldest first, at most
+	// limit of them. It stops early once their custom fields pass
+	// maxBytes, so a short page is not the end - an empty one is.
+	ListAfter(ctx context.Context, projID string, cur keyset.Cursor, limit, maxBytes int) ([]*subscriber.Subscriber, error)
 	Each(ctx context.Context, projID string, fn func(*subscriber.Subscriber)) error
 
 	// Count is every subscriber in the project, which is what the plan
@@ -1035,9 +1094,14 @@ type SubscriberStore interface {
 	// thousand claim fifty pages, forty-nine of them empty.
 	Count(ctx context.Context, projID string) (int, error)
 	CountMatching(ctx context.Context, projID, status, query string) (int, error)
+
+	// Put inserts. UpdateProfile and SetStatus change an existing row,
+	// apart so that an edit cannot write back a status read before an
+	// unsubscribe. Both return the stored row, nil when it is gone.
 	Put(ctx context.Context, s *subscriber.Subscriber) error
+	UpdateProfile(ctx context.Context, s *subscriber.Subscriber) (*subscriber.Subscriber, error)
+	SetStatus(ctx context.Context, projID, id, status string) (*subscriber.Subscriber, error)
 	Delete(ctx context.Context, projID, id string) error
-	SetStatusByEmail(ctx context.Context, projID, email, status string) (bool, error)
 }
 
 // SubscriberListStore persists campaign audiences: static membership,
@@ -1046,6 +1110,9 @@ type SubscriberStore interface {
 type SubscriberListStore interface {
 	Get(ctx context.Context, projID, id string) (*subscriberlist.List, error)
 	List(ctx context.Context, projID string) ([]*subscriberlist.List, error)
+
+	// ListIDs is the ids in the order of List, at most limit of them.
+	ListIDs(ctx context.Context, projID string, limit int) ([]string, error)
 
 	// Find is List windowed when limit is positive, with the total.
 	Find(ctx context.Context, projID string, limit, offset int) ([]*subscriberlist.List, int, error)
@@ -1092,7 +1159,10 @@ type CampaignStore interface {
 	// what the filter matches.
 	Find(ctx context.Context, projID string, f ListFilter) ([]*campaign.Campaign, int, error)
 	Put(ctx context.Context, c *campaign.Campaign) error
-	Delete(ctx context.Context, projID, id string) error
+
+	// Delete refuses, answering false, unless the campaign is a draft
+	// or cancelled and none of its messages was sent or may still be.
+	Delete(ctx context.Context, projID, id string) (bool, error)
 	TransitionStatus(ctx context.Context, projID, id, to string, from ...string) (bool, error)
 
 	// Launch stamps the launch columns and leaves draft or scheduled in
@@ -1115,8 +1185,9 @@ type CampaignStore interface {
 	NextDeliverAt(ctx context.Context, campaignID string) (*time.Time, error)
 
 	// QueueMessage claims a pending message for the email about to be
-	// sent, false when somebody else took it or it was skipped first.
-	QueueMessage(ctx context.Context, id, emailID string) (bool, error)
+	// sent to recipient, false when somebody else took it or it was
+	// skipped first.
+	QueueMessage(ctx context.Context, id, emailID, recipient string) (bool, error)
 
 	// SettleMessage and ReleaseMessage write only while the caller's
 	// claim still stands - see the store methods.
@@ -1162,6 +1233,11 @@ type CampaignStore interface {
 	TrackedLinkURLs(ctx context.Context, projID string, hashes []string) (map[string]string, error)
 	IncrementLinkClicks(ctx context.Context, id string) error
 	InsertTrackingEvent(ctx context.Context, ev *campaign.TrackingEvent) error
+
+	// Erasure of the addresses the project's messages were sent to,
+	// except those still on their way out.
+	ForgetRecipient(ctx context.Context, projID, email string) (int64, error)
+	ForgetAllRecipients(ctx context.Context, projID string) (int64, error)
 	EngagementStats(ctx context.Context, campaignID string) (opened, clicked, unsubscribed int, err error)
 
 	// EventSeries counts one kind of tracking event per day, over a
@@ -1177,6 +1253,9 @@ type CampaignStore interface {
 type WebhookStore interface {
 	Get(ctx context.Context, projID, id string) (*webhook.Webhook, error)
 	List(ctx context.Context, projID string) ([]*webhook.Webhook, error)
+
+	// ListIDs is the ids in the order of List, at most limit of them.
+	ListIDs(ctx context.Context, projID string, limit int) ([]string, error)
 	Put(ctx context.Context, h *webhook.Webhook) error
 	Delete(ctx context.Context, projID, id string) error
 
@@ -1255,19 +1334,21 @@ type DomainStore interface {
 	GetVerifiedCovering(ctx context.Context, name string) (*domain.Domain, error)
 	GetVerifiedCoveringFor(ctx context.Context, name, projID string) (*domain.Domain, error)
 
-	// ZoneTakenByAnother reports whether another project verified the
-	// name, a domain above it or one below it - a verified domain holds
-	// its whole zone, and claiming or verifying inside it is refused.
-	ZoneTakenByAnother(ctx context.Context, name, projID string) (bool, error)
+	// ZoneHolders lists the domains other projects verified at name,
+	// above it and below it - a verified domain holds its whole zone.
+	// Only what an ownership check needs is filled in.
+	ZoneHolders(ctx context.Context, name, projID string) ([]*domain.Domain, error)
+
+	// VerifyOwned stores d as verified and takes the zone from the
+	// holders in gone, whose ownership record DNS says is not there. A
+	// holder not in gone is domains.ErrZoneTaken. It returns the domains
+	// other projects lost. Put never gives a verification to a row.
+	VerifyOwned(ctx context.Context, d *domain.Domain, gone []*domain.Domain) ([]*domain.Domain, error)
 
 	// GetByNameIn is projID's own claim of name, verified or not. A
 	// claim is per project until it verifies.
 	GetByNameIn(ctx context.Context, projID, name string) (*domain.Domain, error)
 
-	// DropStaleClaims removes other projects' unverified claims of name
-	// and of names below it, once projID verified it. Those claims can
-	// never verify any more.
-	DropStaleClaims(ctx context.Context, name, projID string) (int64, error)
 	List(ctx context.Context, projID string) ([]*domain.Domain, error)
 
 	// VerifiedNames is the accept list a platform relay node running
@@ -1276,7 +1357,6 @@ type DomainStore interface {
 	VerifiedNames(ctx context.Context) ([]string, error)
 	VerifiedNamesIn(ctx context.Context, projID string) ([]string, error)
 	Put(ctx context.Context, d *domain.Domain) error
-	SetVerified(ctx context.Context, projID, id string, verified bool, at time.Time) error
 	Delete(ctx context.Context, projID, id string) error
 	Count(ctx context.Context, projID string) (int, error)
 

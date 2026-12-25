@@ -3,6 +3,7 @@
 package subscriber
 
 import (
+	"context"
 	"encoding/csv"
 	"errors"
 	"io"
@@ -10,7 +11,6 @@ import (
 	"net/mail"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -148,6 +148,10 @@ func (h *Handler) Create(c fiber.Ctx) error {
 		return response.Conflict(c, "a subscriber with this email already exists")
 	}
 
+	if reason := CustomFieldsRefusal(nil, in.CustomFields); reason != "" {
+		return RefuseCustomFields(c, reason)
+	}
+
 	sub := in.toModel(rc.Project.ID)
 	if err := h.Runtime.Store.Subscriber.Put(c.Context(), sub); err != nil {
 		return response.Internal(c, err)
@@ -186,26 +190,39 @@ func (h *Handler) Update(c fiber.Ctx) error {
 		sub.Email = in.Email
 	}
 
-	sub.Name = in.Name
-	if in.Status != "" && in.Status != sub.Status {
-		sub.Status = in.Status
-		if in.Status == submodel.StatusUnsubscribed {
-			sub.UnsubscribedAt = new(time.Now().UTC())
-		}
-	}
-
 	if in.CustomFields != nil {
+		if reason := CustomFieldsRefusal(sub.CustomFields, in.CustomFields); reason != "" {
+			return RefuseCustomFields(c, reason)
+		}
+
 		sub.CustomFields = in.CustomFields
 	}
 
+	sub.Name = in.Name
 	sub.Timezone = in.Timezone
 	sub.Language = in.Language
-	sub.UpdatedAt = new(time.Now().UTC())
-	if err := h.Runtime.Store.Subscriber.Put(c.Context(), sub); err != nil {
+	updated, err := h.save(c.Context(), sub, in.Status)
+	if err != nil {
 		return response.Internal(c, err)
 	}
 
-	return response.Success(c, SubscriberResponse{Subscriber: sub})
+	if updated == nil {
+		return response.NotFound(c, "subscriber not found")
+	}
+
+	return response.Success(c, SubscriberResponse{Subscriber: updated})
+}
+
+// save writes an edited subscriber. sub carries the status it was read
+// with, and the status is written only when the request asks for a
+// different one. Nil when the subscriber is gone.
+func (h *Handler) save(ctx context.Context, sub *submodel.Subscriber, status string) (*submodel.Subscriber, error) {
+	updated, err := h.Runtime.Store.Subscriber.UpdateProfile(ctx, sub)
+	if err != nil || updated == nil || status == "" || status == sub.Status {
+		return updated, err
+	}
+
+	return h.Runtime.Store.Subscriber.SetStatus(ctx, sub.ProjectID, sub.ID, status)
 }
 
 // Delete serves DELETE /api/v1/subscribers/:id.
@@ -350,17 +367,41 @@ func (h *Handler) runImport(c fiber.Ctx, projID string, items []upsertInput) err
 			return response.Internal(c, err)
 		}
 
+		var stored map[string]any
 		sub := item.toModel(projID)
 		if existing != nil {
+			stored = existing.CustomFields
 			sub = mergeImported(existing, &item)
-			updated++
-		} else {
-			created++
 		}
 
-		if err := h.Runtime.Store.Subscriber.Put(c.Context(), sub); err != nil {
+		if reason := CustomFieldsRefusal(stored, sub.CustomFields); reason != "" {
+			rowErrors = append(rowErrors, ImportError{Index: i, Email: item.Email, Error: reason})
+
+			continue
+		}
+
+		if existing == nil {
+			if err := h.Runtime.Store.Subscriber.Put(c.Context(), sub); err != nil {
+				return response.Internal(c, err)
+			}
+
+			created++
+
+			continue
+		}
+
+		saved, err := h.save(c.Context(), sub, item.Status)
+		if err != nil {
 			return response.Internal(c, err)
 		}
+
+		if saved == nil {
+			rowErrors = append(rowErrors, ImportError{Index: i, Email: item.Email, Error: "the subscriber was deleted during the import"})
+
+			continue
+		}
+
+		updated++
 	}
 
 	return response.Success(c, ImportResponse{
@@ -372,19 +413,12 @@ func (h *Handler) runImport(c fiber.Ctx, projID string, items []upsertInput) err
 // mergeImported folds an import row onto the subscriber it names. What
 // the row leaves empty keeps what the subscriber has, and its custom
 // fields are laid over the existing ones key by key, so a file carrying
-// one column does not erase the others.
+// one column does not erase the others. The status is not folded in,
+// save writes it apart.
 func mergeImported(existing *submodel.Subscriber, in *upsertInput) *submodel.Subscriber {
 	sub := *existing
-	sub.UpdatedAt = new(time.Now().UTC())
 	if in.Name != "" {
 		sub.Name = in.Name
-	}
-
-	if in.Status != "" && in.Status != sub.Status {
-		sub.Status = in.Status
-		if in.Status == submodel.StatusUnsubscribed {
-			sub.UnsubscribedAt = new(time.Now().UTC())
-		}
 	}
 
 	if in.Timezone != "" {

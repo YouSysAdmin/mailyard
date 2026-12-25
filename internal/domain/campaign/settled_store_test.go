@@ -31,7 +31,7 @@ func TestACampaignSettlesWhenItsLastMessageDoes(t *testing.T) {
 
 	// Handed to the email queue, as the runner does.
 	for i, emailID := range []string{emailA, emailB} {
-		if _, err := s.QueueMessage(ctx, msgs[i].ID, emailID); err != nil {
+		if _, err := s.QueueMessage(ctx, msgs[i].ID, emailID, "ada@x.test"); err != nil {
 			t.Fatalf("queue message: %v", err)
 		}
 	}

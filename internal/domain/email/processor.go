@@ -311,8 +311,10 @@ func (p *Processor) Process(ctx context.Context, e *emailmodel.Email) queue.Outc
 	// recordRejection once per server, writing a pile of bounce rows
 	// for what is one bounce.
 	var sendErr error
+	var last *ssmodel.Server
 	var bounce projectBounce
 	for i, candidate := range candidates {
+		last = candidate
 		if i > 0 {
 			p.Log.Warn("email: smtp server failed, trying the next in the group",
 				"email_id", e.ID, "failed_server", candidates[i-1].Name,
@@ -432,11 +434,31 @@ func (p *Processor) Process(ctx context.Context, e *emailmodel.Email) queue.Outc
 			// future sends skip it.
 			p.recordRejection(ctx, e, f)
 
-			return queue.Fail(sendErr)
+			return queue.Fail(p.tenantError(e, srv, sendErr))
 		}
 	}
 
-	return queue.Retry(sendErr)
+	return queue.Retry(p.tenantError(e, last, sendErr))
+}
+
+// errSharedPool is what a project reads when the shared pool could not
+// be used.
+var errSharedPool = errors.New("the shared pool could not deliver this message")
+
+// tenantError is the error to store on the message and send with its
+// events. A project never sees the shared pool's servers, and a failure
+// to reach one names its address, so that is replaced and the whole
+// error goes to the operator's log. A reply about the message or a
+// recipient is kept, since only the project can act on it.
+func (p *Processor) tenantError(e *emailmodel.Email, srv *ssmodel.Server, err error) error {
+	if srv.ProjectID != "" || transport.AboutMessage(err) {
+		return err
+	}
+
+	p.Log.Warn("email: a shared pool server failed",
+		"email_id", e.ID, "project_id", e.ProjectID, "server", srv.Name, "err", err)
+
+	return errSharedPool
 }
 
 // takeOutOfRotation marks a project's server invalid after it refused

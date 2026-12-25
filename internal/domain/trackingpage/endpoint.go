@@ -7,6 +7,7 @@
 package trackingpage
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -380,26 +381,21 @@ func (h *Handler) UnsubscribeConfirm(c fiber.Ctx) error {
 		reason = "unsubscribe page"
 	}
 
-	// The per-list opt-out, for the record and for the list page. A
-	// list or a subscriber that has since been deleted answers
-	// ErrNoRows, and that is not a reason to refuse: the global step
-	// below still applies, and a mail client retries anything else.
-	err = h.Runtime.Store.SubscriberList.Unsubscribe(ctx, cam.ProjectID, cam.ListID, m.SubscriberID, reason)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		slog.Warn("tracking: unsubscribe list or subscriber is gone", "message_id", messageID,
-			"list_id", cam.ListID, "subscriber_id", m.SubscriberID)
-	case err != nil:
+	recorded, err := h.optOut(ctx, cam, m, listOnly, reason)
+	if err != nil {
 		slog.Error("tracking: unsubscribe", "message_id", messageID, "err", err)
 
 		return pageResponse(c, fiber.StatusInternalServerError, "Something went wrong",
 			"The unsubscribe could not be processed. Please try again later.")
 	}
 
-	if !listOnly {
-		if ok, resp := h.unsubscribeEverywhere(c, cam.ProjectID, m.SubscriberID); !ok {
-			return resp
-		}
+	// Never the success page for an opt-out nobody wrote down: the
+	// person would stop looking, and the mail would not stop.
+	if !recorded {
+		slog.Warn("tracking: unsubscribe found nothing to record", "message_id", messageID,
+			"campaign_id", cam.ID, "list_id", cam.ListID, "list_only", listOnly)
+
+		return pageResponse(c, fiber.StatusNotFound, "Not unsubscribed", notRecorded)
 	}
 
 	// The stamp is the durable record and the event is written once,
@@ -441,33 +437,89 @@ func (h *Handler) UnsubscribeConfirm(c fiber.Ctx) error {
 		"You will no longer receive newsletters from this sender.")
 }
 
+// notRecorded is what the page says when no opt-out could be written.
+const notRecorded = "Your unsubscribe could not be recorded, because this message no longer matches " +
+	"a subscriber or a list of this sender. If you still receive newsletters, use the link in the latest one."
+
+// optOut records the opt-out for everybody the message stands for, and
+// reports whether it recorded one. Per list it is the opt-out row, which
+// a list deleted since has no place for. Globally it is the status, and
+// the row is written beside it for the list page.
+func (h *Handler) optOut(ctx context.Context, cam *cmodel.Campaign, m *cmodel.Message, listOnly bool, reason string) (bool, error) {
+	subs, err := h.recipientsOf(ctx, cam.ProjectID, m)
+	if err != nil {
+		return false, err
+	}
+
+	recorded := false
+	for _, sub := range subs {
+		err := h.Runtime.Store.SubscriberList.Unsubscribe(ctx, cam.ProjectID, cam.ListID, sub.ID, reason)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+
+		listed := err == nil
+		if listOnly {
+			recorded = recorded || listed
+
+			continue
+		}
+
+		gone, err := h.unsubscribeEverywhere(ctx, sub)
+		if err != nil {
+			return false, err
+		}
+
+		recorded = recorded || !gone
+	}
+
+	return recorded, nil
+}
+
+// recipientsOf resolves a campaign message to the live subscribers it
+// stands for: the one it names, and the one now holding the address it
+// was sent to. They differ when the subscriber was deleted and added
+// again, or moved to another address and the old one was added anew.
+func (h *Handler) recipientsOf(ctx context.Context, projID string, m *cmodel.Message) ([]*submodel.Subscriber, error) {
+	var subs []*submodel.Subscriber
+	named, err := h.Runtime.Store.Subscriber.Get(ctx, projID, m.SubscriberID)
+	if err != nil {
+		return nil, err
+	}
+
+	if named != nil {
+		subs = append(subs, named)
+	}
+
+	if m.Recipient == "" || (named != nil && named.Email == m.Recipient) {
+		return subs, nil
+	}
+
+	holder, err := h.Runtime.Store.Subscriber.GetByEmail(ctx, projID, m.Recipient)
+	if err != nil {
+		return nil, err
+	}
+
+	if holder != nil {
+		subs = append(subs, holder)
+	}
+
+	return subs, nil
+}
+
 // unsubscribeEverywhere flips the subscriber to unsubscribed, which
 // takes them out of every campaign of the project. A bounced or
 // complained subscriber is left as they are - those are stronger
-// records of the same wish - and a subscriber who has since been
-// deleted is nothing to flip.
-func (h *Handler) unsubscribeEverywhere(c fiber.Ctx, projID, subscriberID string) (bool, error) {
-	ctx := c.Context()
-	sub, err := h.Runtime.Store.Subscriber.Get(ctx, projID, subscriberID)
-	if err != nil {
-		slog.Error("tracking: read subscriber", "subscriber_id", subscriberID, "err", err)
-
-		return false, pageResponse(c, fiber.StatusInternalServerError, "Something went wrong",
-			"The unsubscribe could not be processed. Please try again later.")
+// records of the same wish. gone reports a subscriber deleted since
+// they were read.
+func (h *Handler) unsubscribeEverywhere(ctx context.Context, sub *submodel.Subscriber) (gone bool, err error) {
+	if sub.Status != submodel.StatusSubscribed {
+		return false, nil
 	}
 
-	if sub == nil || sub.Status != submodel.StatusSubscribed {
-		return true, nil
-	}
+	updated, err := h.Runtime.Store.Subscriber.SetStatus(ctx, sub.ProjectID, sub.ID, submodel.StatusUnsubscribed)
 
-	if _, err := h.Runtime.Store.Subscriber.SetStatusByEmail(ctx, projID, sub.Email, submodel.StatusUnsubscribed); err != nil {
-		slog.Error("tracking: set unsubscribed", "subscriber_id", subscriberID, "err", err)
-
-		return false, pageResponse(c, fiber.StatusInternalServerError, "Something went wrong",
-			"The unsubscribe could not be processed. Please try again later.")
-	}
-
-	return true, nil
+	return updated == nil, err
 }
 
 // webViewCSP replaces the site policy on the one response that returns

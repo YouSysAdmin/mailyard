@@ -19,9 +19,8 @@ export interface ProjectExport {
   smtp_servers: unknown[]
   domains: unknown[]
   senders: unknown[]
-  // Sections that hit their ceiling. Only the suppression list has one -
-  // it is the single section that grows per message rather than per thing
-  // somebody made - and an export that stopped early has to say so.
+  // Sections that hit the row ceiling of one export, which has to say so
+  // when it stopped early.
   truncated?: string[]
 }
 

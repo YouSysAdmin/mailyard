@@ -4,8 +4,10 @@ package server
 
 import (
 	"bytes"
+	"io"
 	"log/slog"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -110,5 +112,62 @@ func TestARedactedPathStillLogsItsStatus(t *testing.T) {
 	got := buf.String()
 	if !strings.Contains(got, "status=404") {
 		t.Errorf("the refusal is not in the log:\n%s", got)
+	}
+}
+
+// drainable is a response body that knows whether it was read.
+type drainable struct {
+	io.Reader
+	read, closed bool
+}
+
+func (d *drainable) Read(p []byte) (int, error) {
+	d.read = true
+
+	return d.Reader.Read(p)
+}
+
+func (d *drainable) Close() error {
+	d.closed = true
+
+	return nil
+}
+
+// A bulk export is logged without its body being read: the logger
+// measuring it would hold the whole document in memory and close it,
+// which gives the export slot back before a byte went out.
+func TestTheLoggerLeavesAStreamedDownloadAlone(t *testing.T) {
+	for _, path := range append(slices.Clone(streamedDownloads), "/API/v1/data/Export/") {
+		t.Run(path, func(t *testing.T) {
+			var buf bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&buf, nil))
+			body := &drainable{Reader: strings.NewReader("{}")}
+
+			app := fiber.New()
+			app.Use(func(c fiber.Ctx) error {
+				err := c.Next()
+				if body.read || body.closed {
+					t.Error("the body was read before it was written")
+				}
+
+				return err
+			})
+			app.Use(redactURLs(log, slogfiber.New(log)))
+			app.Get(path, func(c fiber.Ctx) error { return c.SendStream(body) })
+
+			res, err := app.Test(httptest.NewRequest("GET", path+"?from=2026-01-01", nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			defer func() { _ = res.Body.Close() }()
+			if raw, err := io.ReadAll(res.Body); err != nil || string(raw) != "{}" {
+				t.Errorf("body %q, %v", raw, err)
+			}
+
+			if got := buf.String(); !strings.Contains(got, "status=200") || !strings.Contains(got, "from=2026-01-01") {
+				t.Errorf("the export is not in the log as it should be:\n%s", got)
+			}
+		})
 	}
 }

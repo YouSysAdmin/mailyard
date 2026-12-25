@@ -70,10 +70,39 @@ PATCH /api/v1/admin/users/{id}
 ```
 
 Every field is optional and absent means unchanged. `email`, `password`,
-`admin`, `disabled` and `email_verified` can be set.
+`admin`, `disabled`, `email_verified` and `email_proven` can be set.
 
 Setting `disabled` to `true` blocks sign-in. `email_verified` is the manual release valve for a self-registered account
-whose confirmation mail never arrived.
+whose confirmation mail never arrived. It lets the account sign in and says nothing about who owns the address.
+
+### Reclaim an account
+
+`email_proven` in a user record says whether the address was ever shown to belong to the person holding the account: by a
+confirmation link taken with the password, a mailed password reset, an identity provider, or an administrator. An
+account from public signup on an installation without [platform mail](/docs/admin/system-mail) signs in at once and stays
+unproven, and an [identity provider](/docs/admin/oauth-providers) sign-in with the same address is refused rather than
+linked to it.
+
+Setting `email_proven` to `true` hands such an account to the owner of the address:
+
+- the password is replaced by the `password` in the same request, or removed when there is none
+- its passkeys, second factor, recovery codes and sessions are removed
+
+Project memberships and links to identity providers stay. It does nothing to an account that is already proven, and it
+is refused on your own account. In the console it is **Admin - Users - edit - Reclaim account**, and the security log
+records it as `auth.account.reclaimed`.
+
+{{< callout type="note" title="Accounts from before this flag existed" >}}
+After the upgrade the accounts without a password, the ones an identity provider created and the administrators count as
+proven. Every other account is unproven, because one an administrator created with a password cannot be told from a
+self-registered one. Those people sign in as before and existing links keep working. Before a person can link an identity
+provider, they confirm the address, reset the password by mail, or you reclaim the account. With platform mail on,
+`POST /app/api/auth/verify-email/resend` with `{"email": "..."}` mails the confirmation link.
+
+An account that already has a second factor or a passkey stays unproven after a mailed reset or a confirmation link.
+Neither removes them, and somebody other than the owner of the address may have enrolled them. Only reclaiming the
+account proves it.
+{{< /callout >}}
 
 {{< callout type="warning" title="You cannot change your own administrator or disabled flags" >}}
 Self-edits are limited to email and password. The guard exists so the last administrator cannot demote or lock
@@ -100,6 +129,18 @@ Removing a passkey from your own profile asks for your password. This endpoint d
 would let a hijacked admin session strip the phishing-resistant factor off the very account it hijacked. Another admin
 still can, and the security log records who did.
 {{< /callout >}}
+
+## Linked Identities
+
+```
+GET /api/v1/admin/users/{id}/identities
+DELETE /api/v1/admin/users/{id}/identities/{provider_id}
+```
+
+The first lists the [identity provider](/docs/admin/oauth-providers) accounts linked to a user. The second removes the
+link to one provider and answers `204`, for a person the provider has given a new `sub`: the next sign-in there with the
+account's address is linked in its place. The account's sessions end with the link. Refused on your own account, and
+recorded in the security log as `auth.identity.unlinked`. In the console both are under **Admin - Users - edit**.
 
 ## List a User's Projects
 

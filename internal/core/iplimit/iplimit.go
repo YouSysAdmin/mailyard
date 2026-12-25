@@ -98,6 +98,26 @@ func (l *Limiter) Allow(ip string) bool {
 	return true
 }
 
+// Refund takes back one charge, for a caller that charges before it
+// knows whether the call deserved it.
+func (l *Limiter) Refund(ip string) {
+	if l.off() {
+		return
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	live := l.liveLocked(ip, time.Now())
+	if live == nil {
+		return
+	}
+
+	if live.count--; live.count <= 0 {
+		delete(l.seen, ip)
+	}
+}
+
 // Exceeded reports whether this address has already spent its budget,
 // without charging it.
 //

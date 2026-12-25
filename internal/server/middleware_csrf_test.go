@@ -111,3 +111,49 @@ func TestTheRequestHostIsNotTakenFromAForwardedHeader(t *testing.T) {
 		}
 	}
 }
+
+// With auth.disabled there is no cookie to look for and every request is
+// an administrator's, so a browser on another origin is refused all the
+// same. A client that is not a browser, a bearer and the instance's own
+// origin still pass.
+func TestWithAuthDisabledAnotherOriginIsRefusedWithoutACookie(t *testing.T) {
+	rt := &env.Runtime{Config: &env.Config{}}
+	rt.Config.Auth.Disabled = true
+
+	app := fiber.New()
+	app.Use(refuseCrossSite(rt))
+	ok := func(c fiber.Ctx) error { return c.SendString("ok") }
+	app.Post("/x", ok)
+	app.Get("/x", ok)
+
+	for _, tc := range []struct {
+		name    string
+		method  string
+		headers map[string]string
+		want    int
+	}{
+		{"foreign origin", "POST", map[string]string{"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}, 403},
+		{"null origin", "POST", map[string]string{"Origin": "null"}, 403},
+		{"no origin but the browser says cross-site", "POST", map[string]string{"Sec-Fetch-Site": "cross-site"}, 403},
+
+		{"the instance's own origin", "POST", map[string]string{"Origin": "http://example.com", "Sec-Fetch-Site": "same-origin"}, 200},
+		{"not a browser", "POST", nil, 200},
+		{"a bearer from anywhere", "POST", map[string]string{"Origin": "https://evil.example", "Authorization": "Bearer myk_x"}, 200},
+		{"a read", "GET", map[string]string{"Origin": "https://evil.example"}, 200},
+	} {
+		req := httptest.NewRequest(tc.method, "http://example.com/x", nil)
+		for k, v := range tc.headers {
+			req.Header.Set(k, v)
+		}
+
+		res, err := app.Test(req)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+
+		_ = res.Body.Close()
+		if res.StatusCode != tc.want {
+			t.Errorf("%s: answered %d, want %d", tc.name, res.StatusCode, tc.want)
+		}
+	}
+}

@@ -191,7 +191,7 @@ func (h *Handler) RenderPreview(c fiber.Ctx) error {
 
 // SendTest sends a template to a handful of addresses for a live
 // check from the editor. Registered on the templates route group
-// (POST /api/templates/:id/send-test).
+// (POST /api/templates/:id/send-test), which asks for emails:write too.
 func (h *Handler) SendTest(c fiber.Ctx) error {
 	rc := domain.GetRequestContext(c)
 	in, resp, ok := validation.Bind[testSendInput](c)

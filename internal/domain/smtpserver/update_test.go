@@ -130,3 +130,67 @@ func TestAPatchNeverPutsAServerBackIntoRotation(t *testing.T) {
 		t.Errorf("after a priority edit: %q %q, want invalid with its reason", got.Status, got.ValidationError)
 	}
 }
+
+// The stored password belongs to the address it was entered for. A PATCH
+// that moves the server without it is refused, naming the field, and
+// leaves the row alone. Repeating the stored address is not a move.
+func TestAMovedServerNeedsItsPasswordAgain(t *testing.T) {
+	app, s, proj := projectApp(t)
+	srv := &ssmodel.Server{
+		ID: ids.New(), ProjectID: proj, Name: "relay", Host: "smtp.example.net", Port: 587,
+		Username: "box", Password: "secret", Encryption: "starttls",
+		Status: ssmodel.StatusEnabled, CreatedAt: time.Now().UTC(),
+	}
+	if err := s.Put(t.Context(), srv); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, body := range []string{
+		`{"host": "smtp.other.example"}`,
+		`{"port": 465}`,
+		`{"host": "smtp.other.example", "username": "", "password": ""}`,
+	} {
+		code, answer := patch(t, app, srv.ID, body)
+		if code != http.StatusBadRequest {
+			t.Fatalf("%s answered %d %v, want 400", body, code, answer)
+		}
+
+		fields, _ := answer["fields"].([]any)
+		if len(fields) != 1 || fields[0].(map[string]any)["field"] != "password" {
+			t.Errorf("%s: fields = %v, want the password named", body, fields)
+		}
+	}
+
+	got, err := s.Get(t.Context(), proj, srv.ID)
+	if err != nil || got.Host != srv.Host || got.Port != srv.Port || got.Username != "box" || got.Password != "secret" {
+		t.Fatalf("a refused PATCH changed the row: %+v %v", got, err)
+	}
+
+	for _, body := range []string{
+		`{"name": "renamed"}`,
+		`{"name": "renamed", "host": "SMTP.example.net", "port": 587, "username": "box"}`,
+		`{"host": "smtp.other.example", "port": 465, "password": "fresh"}`,
+	} {
+		if code, answer := patch(t, app, srv.ID, body); code != http.StatusOK {
+			t.Fatalf("%s answered %d %v, want 200", body, code, answer)
+		}
+	}
+
+	got, err = s.Get(t.Context(), proj, srv.ID)
+	if err != nil || got.Host != "smtp.other.example" || got.Password != "fresh" {
+		t.Errorf("after the move: %+v %v", got, err)
+	}
+
+	// A server that needs no login has nothing to protect.
+	open := &ssmodel.Server{
+		ID: ids.New(), ProjectID: proj, Name: "open", Host: "smtp.example.net", Port: 25,
+		Encryption: "none", Status: ssmodel.StatusEnabled, CreatedAt: time.Now().UTC(),
+	}
+	if err := s.Put(t.Context(), open); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, answer := patch(t, app, open.ID, `{"host": "smtp.other.example"}`); code != http.StatusOK {
+		t.Errorf("a server without a password answered %d %v, want 200", code, answer)
+	}
+}

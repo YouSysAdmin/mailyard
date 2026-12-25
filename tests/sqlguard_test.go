@@ -51,6 +51,7 @@ var sqlSinks = map[string]int{
 	"Exec":              1, // Base.Exec(ctx, query, ...)
 	"Query":             1, // Base.Query(ctx, query, ...)
 	"QueryRow":          1, // Base.QueryRow(ctx, query, ...)
+	"QueryIDs":          1, // Base.QueryIDs, a query of one id column
 	"ReadQuery":         1, // Base.ReadQuery, the replica read
 	"ReadQueryRow":      1, // Base.ReadQueryRow
 	"ExecContext":       1,

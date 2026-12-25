@@ -16,6 +16,7 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/dispatch"
 	"github.com/yousysadmin/mailyard/internal/core/emailverify"
 	"github.com/yousysadmin/mailyard/internal/core/eventbus"
+	"github.com/yousysadmin/mailyard/internal/core/exportgate"
 	"github.com/yousysadmin/mailyard/internal/core/notify"
 	coreoidc "github.com/yousysadmin/mailyard/internal/core/oidc"
 	"github.com/yousysadmin/mailyard/internal/core/queue"
@@ -135,6 +136,10 @@ type Runtime struct {
 	// stream only shows events raised by the node serving it - the
 	// durable tables remain the authority. Always set in serve.go.
 	Events *eventbus.Bus
+
+	// Exports bounds the bulk exports in progress on this node. A value
+	// and not a pointer, so there is no process where it is missing.
+	Exports exportgate.Gate
 
 	// Alerts mails somebody when access changes or a project has a
 	// problem. Always set, and a no-op until platform mail is configured

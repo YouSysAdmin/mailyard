@@ -36,7 +36,7 @@ func ConsoleDocs() []apidoc.Route {
 			Method:      "POST",
 			Path:        "/subscribers/",
 			Summary:     "Create",
-			Description: "Needs the `subscribers:write` permission.",
+			Description: "`custom_fields` holds at most 50 keys and 16 KiB of JSON. Needs the `subscribers:write` permission.",
 			Request:     upsertInput{},
 			Responses:   []apidoc.Response{apidoc.Created("The result.", SubscriberResponse{})},
 		},
@@ -57,13 +57,16 @@ func ConsoleDocs() []apidoc.Route {
 			Responses:   []apidoc.Response{apidoc.OK("The result.", SubscriberResponse{})},
 		},
 		{
-			Method:      "PATCH",
-			Path:        "/subscribers/:id",
-			Summary:     "Update",
-			Description: "Needs the `subscribers:write` permission.",
-			PathParams:  []apidoc.Param{{Name: "id"}},
-			Request:     upsertInput{},
-			Responses:   []apidoc.Response{apidoc.OK("The result.", SubscriberResponse{})},
+			Method:  "PATCH",
+			Path:    "/subscribers/:id",
+			Summary: "Update",
+			Description: "`status` is written only when the body names one that differs from the stored " +
+				"one, so an edit does not undo an unsubscribe that arrived meanwhile. " +
+				"`custom_fields` holds at most 50 keys and 16 KiB of JSON. Needs the " +
+				"`subscribers:write` permission.",
+			PathParams: []apidoc.Param{{Name: "id"}},
+			Request:    upsertInput{},
+			Responses:  []apidoc.Response{apidoc.OK("The result.", SubscriberResponse{})},
 		},
 		{
 			Method:      "GET",
@@ -74,12 +77,15 @@ func ConsoleDocs() []apidoc.Route {
 			Responses:   []apidoc.Response{apidoc.OK("The result.", MembershipResponse{})},
 		},
 		{
-			Method:      "POST",
-			Path:        "/subscribers/import",
-			Summary:     "Import",
-			Description: "Needs the `subscribers:write` permission.",
-			Request:     importInput{},
-			Responses:   []apidoc.Response{apidoc.OK("What the import did.", ImportResponse{})},
+			Method:  "POST",
+			Path:    "/subscribers/import",
+			Summary: "Import",
+			Description: "Upserts by address. A row that names no `status` leaves the stored one alone. " +
+				"The custom fields of a row are laid over the stored ones, and a row is refused " +
+				"when the result would pass 50 keys or 16 KiB of JSON. Needs the " +
+				"`subscribers:write` permission.",
+			Request:   importInput{},
+			Responses: []apidoc.Response{apidoc.OK("What the import did.", ImportResponse{})},
 		},
 		{
 			Method:  "POST",

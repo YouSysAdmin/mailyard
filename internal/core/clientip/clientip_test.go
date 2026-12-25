@@ -217,3 +217,18 @@ func TestAnUnparsableTrustEntryIsAnError(t *testing.T) {
 		t.Fatal("an unparsable trusted_proxies entry was accepted")
 	}
 }
+
+// A limit on guesses counts an IPv4 address itself, in either spelling,
+// and an IPv6 one by its /64.
+func TestASubscriberIsOneIPv6Slash64(t *testing.T) {
+	for in, want := range map[string]string{
+		"203.0.113.5":          "203.0.113.5",
+		"::ffff:203.0.113.5":   "203.0.113.5",
+		"2001:db8:1:2:ffff::9": "2001:db8:1:2::/64",
+		"not an address":       "not an address",
+	} {
+		if got := Subscriber(in); got != want {
+			t.Errorf("Subscriber(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

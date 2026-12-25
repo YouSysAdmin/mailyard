@@ -162,7 +162,7 @@ func (h *Handler) sendOnce(c fiber.Ctx, rc *domain.RequestContext, send func() (
 	}
 
 	keys := h.Runtime.Store.Email
-	held, reserved, err := keys.ReserveKey(c.Context(), rc.Project.ID, key)
+	held, reserved, err := keys.ReserveKey(c.Context(), rc.Project.ID, key, false)
 	if err != nil {
 		return response.Internal(c, err)
 	}
@@ -173,7 +173,7 @@ func (h *Handler) sendOnce(c fiber.Ctx, rc *domain.RequestContext, send func() (
 
 	e, blocked, err := send()
 	if err != nil {
-		h.releaseKey(c, rc, key)
+		h.releaseKey(c, rc, key, false)
 
 		return sendFailure(c, err)
 	}
@@ -185,8 +185,9 @@ func (h *Handler) sendOnce(c fiber.Ctx, rc *domain.RequestContext, send func() (
 	return response.Created(c, SendResponse{Email: e, Suppressed: emptyIfNil(blocked)})
 }
 
-// captureOnce is sendOnce for a sandboxed send: the same ledger, with
-// the capture recorded against the key instead of a message.
+// captureOnce is sendOnce for a sandboxed send, with the capture
+// recorded against the key instead of a message. Its keys are kept
+// apart from those of real sends, so a capture never answers for one.
 func (h *Handler) captureOnce(c fiber.Ctx, rc *domain.RequestContext, req *SendRequest, retentionDays int) error {
 	key, refusal := idempotencyKey(c)
 	if refusal != "" {
@@ -203,7 +204,7 @@ func (h *Handler) captureOnce(c fiber.Ctx, rc *domain.RequestContext, req *SendR
 	}
 
 	keys := h.Runtime.Store.Email
-	held, reserved, err := keys.ReserveKey(c.Context(), rc.Project.ID, key)
+	held, reserved, err := keys.ReserveKey(c.Context(), rc.Project.ID, key, true)
 	if err != nil {
 		return response.Internal(c, err)
 	}
@@ -214,7 +215,7 @@ func (h *Handler) captureOnce(c fiber.Ctx, rc *domain.RequestContext, req *SendR
 
 	e, err := h.captureSandbox(c, rc, req, retentionDays)
 	if err != nil {
-		h.releaseKey(c, rc, key)
+		h.releaseKey(c, rc, key, true)
 
 		return response.Internal(c, err)
 	}
@@ -279,8 +280,8 @@ func mayReadHeld(rc *domain.RequestContext, held emailmodel.KeyHolder) bool {
 }
 
 // releaseKey gives a reserved key back after a failed send.
-func (h *Handler) releaseKey(c fiber.Ctx, rc *domain.RequestContext, key string) {
-	if err := h.Runtime.Store.Email.ReleaseKey(c.Context(), rc.Project.ID, key); err != nil {
+func (h *Handler) releaseKey(c fiber.Ctx, rc *domain.RequestContext, key string, sandbox bool) {
+	if err := h.Runtime.Store.Email.ReleaseKey(c.Context(), rc.Project.ID, key, sandbox); err != nil {
 		h.Runtime.Log.Warn("email: releasing an idempotency key", "project_id", rc.Project.ID, "err", err)
 	}
 }

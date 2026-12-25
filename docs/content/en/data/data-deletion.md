@@ -12,8 +12,8 @@ Erasure scoped to the active project. Both endpoints require `data:delete` - the
 POST /api/v1/data/delete-contacts
 ```
 
-Erase one address from the [contacts](/docs/contacts/contact-management) list and the
-[suppression list](/docs/contacts/suppression-list):
+Erase one address from the [contacts](/docs/contacts/contact-management) list, the
+[suppression list](/docs/contacts/suppression-list) and the campaign messages sent to it:
 
 ```json
 {
@@ -26,7 +26,7 @@ Response:
 ```json
 {
     "deleted": 1,
-    "message": "Erased user@example.com from contacts and the suppression list."
+    "message": "Erased user@example.com from contacts, the suppression list and campaign messages."
 }
 ```
 
@@ -37,6 +37,13 @@ To erase **every** contact in the project, omit the address and confirm explicit
     "confirm_all": true
 }
 ```
+
+That clears the address from every campaign message too, and leaves the suppression list alone.
+
+A campaign message keeps the address it was sent to, so that its unsubscribe link still works after the subscriber is
+deleted and added again. Once the address is erased, such a link says it could not record the opt-out. The message row
+stays, with no address, because the campaign's counts are made of it. Subscribers are not contacts: delete the
+[subscriber](/docs/subscribers/subscriber-management) as well.
 
 An empty body is refused rather than treated as consent:
 
@@ -61,7 +68,7 @@ POST /api/v1/data/delete-email-logs
 
 | Field             | Effect                                                            |
 |-------------------|-------------------------------------------------------------------|
-| `email`           | Erase records where this address is the sender or a recipient     |
+| `email`           | Erase records where this address is the sender or a recipient, and the address on campaign messages |
 | `older_than_days` | Erase records older than N days                                   |
 | `confirm_all`     | Required to erase every record when neither of the above is given |
 

@@ -15,7 +15,6 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/database/dbtest"
 	"github.com/yousysadmin/mailyard/internal/domain"
-	"github.com/yousysadmin/mailyard/internal/domain/plan"
 	"github.com/yousysadmin/mailyard/internal/domain/project"
 	dmodel "github.com/yousysadmin/mailyard/internal/models/domain"
 	projmodel "github.com/yousysadmin/mailyard/internal/models/project"
@@ -300,7 +299,7 @@ func TestTheGrantsEndpoint(t *testing.T) {
 }
 
 // A verified domain holds its zone, in both directions: nobody else
-// claims a name under it, and nobody verifies a name above one another
+// verifies a name under it, and nobody verifies a name above one another
 // project holds. The project's own names are never in its way.
 func TestAVerifiedDomainHoldsItsZone(t *testing.T) {
 	s, _ := grantStore(t)
@@ -323,64 +322,19 @@ func TestAVerifiedDomainHoldsItsZone(t *testing.T) {
 		{"unrelated.net", granteeProj, false},
 	}
 	for _, tc := range cases {
-		got, err := s.ZoneTakenByAnother(ctx, tc.name, tc.projID)
+		got, err := s.ZoneHolders(ctx, tc.name, tc.projID)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		if got != tc.want {
-			t.Errorf("ZoneTakenByAnother(%s, %s) = %v, want %v", tc.name, tc.projID, got, tc.want)
+		if (len(got) > 0) != tc.want {
+			t.Errorf("ZoneHolders(%s, %s) = %v, want held=%v", tc.name, tc.projID, got, tc.want)
 		}
 	}
 
 	// An unverified claim holds nothing.
 	seedDomain(t, s, "1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b", ownerProj, "pending.io", false)
-	if got, _ := s.ZoneTakenByAnother(ctx, "mail.pending.io", granteeProj); got {
+	if got, _ := s.ZoneHolders(ctx, "mail.pending.io", granteeProj); len(got) > 0 {
 		t.Error("an unverified claim took its zone")
-	}
-}
-
-// The API applies it: a name inside or above another project's zone is
-// refused at the claim, and the owner's own subdomain is not.
-func TestClaimingInsideAnotherProjectsZoneIsRefused(t *testing.T) {
-	s, ps := grantStore(t)
-	seedDomain(t, s, apexID, ownerProj, "example.com", true)
-	seedDomain(t, s, childID, thirdProj, "mail.other.org", true)
-
-	h := &Handler{Runtime: &env.Runtime{
-		Config: &env.Config{},
-		Store:  &store.Store{Domain: s, Project: ps, Plan: plan.NewStore(s.DB())},
-	}}
-	call := func(projID, name string) int {
-		t.Helper()
-		a := fiber.New()
-		a.Use(func(c fiber.Ctx) error {
-			c.Locals(domain.ContextKey, &domain.RequestContext{Project: &projmodel.Project{ID: projID}})
-
-			return c.Next()
-		})
-		a.Post("/domains", h.Create)
-		req := httptest.NewRequest("POST", "/domains", bytes.NewBufferString(`{"domain":"`+name+`"}`))
-		req.Header.Set("Content-Type", "application/json")
-		res, err := a.Test(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		_ = res.Body.Close()
-
-		return res.StatusCode
-	}
-
-	if code := call(granteeProj, "auth.example.com"); code != 409 {
-		t.Errorf("a subdomain of another project's domain: %d, want 409", code)
-	}
-
-	if code := call(granteeProj, "other.org"); code != 409 {
-		t.Errorf("the parent of another project's domain: %d, want 409", code)
-	}
-
-	if code := call(ownerProj, "auth.example.com"); code != 201 {
-		t.Errorf("the owner's own subdomain: %d, want 201", code)
 	}
 }

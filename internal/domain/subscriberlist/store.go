@@ -69,6 +69,12 @@ func (s *Store) List(ctx context.Context, projID string) ([]*slmodel.List, error
 	return out, rows.Err()
 }
 
+// ListIDs returns the ids of projID's lists in the order of List, at most
+// limit of them.
+func (s *Store) ListIDs(ctx context.Context, projID string, limit int) ([]string, error) {
+	return s.QueryIDs(ctx, `SELECT id FROM subscriber_lists WHERE project_id = ? ORDER BY name ASC, id ASC LIMIT ?`, projID, limit)
+}
+
 // Find returns the lists of projID by name, a window of them when limit
 // is positive, with the count of all of them.
 func (s *Store) Find(ctx context.Context, projID string, limit, offset int) ([]*slmodel.List, int, error) {

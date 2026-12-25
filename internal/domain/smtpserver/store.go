@@ -38,7 +38,8 @@ const serverSelect = `
 SELECT s.id, s.project_id, s.created_by, s.name, s.host, s.port, s.username,
        s.password, s.encryption, s.skip_dkim, s.allowed_emails, s.allowed_domains, s.group_id,
        s.priority, s.status, s.validation_error, s.validated_at, s.created_at,
-       s.ses_topic_arn, s.provider, s.provider_config, rn.id, rn.last_seen_at
+       s.ses_topic_arn, s.provider, s.provider_config, rn.id, rn.last_seen_at,
+       s.platform_suspended_at
 FROM smtp_servers s` + relaynode.FreshJoin + `s.id`
 
 // Get returns one SMTP server within projID, or nil when there is no
@@ -89,6 +90,12 @@ func (s *Store) List(ctx context.Context, projID string) ([]*ssmodel.Server, err
 	}
 
 	return out, rows.Err()
+}
+
+// ListIDs returns the ids of projID's servers in the order of List, at most
+// limit of them.
+func (s *Store) ListIDs(ctx context.Context, projID string, limit int) ([]string, error) {
+	return s.QueryIDs(ctx, `SELECT id FROM smtp_servers WHERE project_id = ? ORDER BY priority ASC, created_at ASC, id ASC LIMIT ?`, projID, limit)
 }
 
 // groupServerSelect is the delivery-side read, so the freshness rule
@@ -197,6 +204,70 @@ func (s *Store) SetStatus(ctx context.Context, projID, id, status, validationErr
 	return err
 }
 
+// ApproveNode enables a project's relay node, reporting false when the
+// platform has it suspended. The condition is in the UPDATE, so a
+// suspension landing at the same moment is not lost.
+func (s *Store) ApproveNode(ctx context.Context, projID, id string) (bool, error) {
+	res, err := s.Exec(ctx, `
+        UPDATE smtp_servers
+        SET status = 'enabled', validation_error = '', validated_at = NULL
+        WHERE project_id = ? AND id = ? AND platform_suspended_at IS NULL
+    `, projID, id)
+	if err != nil {
+		return false, err
+	}
+
+	n, err := res.RowsAffected()
+
+	return n > 0, err
+}
+
+// SuspendByPlatform records the platform's suspension of a project's
+// relay node beside the project's own status, which it leaves alone. A
+// second one keeps the first time. Reports false when the row is gone.
+func (s *Store) SuspendByPlatform(ctx context.Context, projID, id string) (bool, error) {
+	res, err := s.Exec(ctx, `
+        UPDATE smtp_servers
+        SET platform_suspended_at = COALESCE(platform_suspended_at, now())
+        WHERE project_id = ? AND id = ?
+    `, projID, id)
+	if err != nil {
+		return false, err
+	}
+
+	n, err := res.RowsAffected()
+
+	return n > 0, err
+}
+
+// LiftPlatformSuspension takes back SuspendByPlatform and nothing else:
+// the node returns to the status its project left it in.
+func (s *Store) LiftPlatformSuspension(ctx context.Context, projID, id string) error {
+	_, err := s.Exec(ctx, `
+        UPDATE smtp_servers SET platform_suspended_at = NULL
+        WHERE project_id = ? AND id = ?
+    `, projID, id)
+
+	return err
+}
+
+// DeleteUnlessSuspended removes a relay node's row for its project,
+// reporting false when nothing went: the platform has it suspended, or
+// there is no such row.
+func (s *Store) DeleteUnlessSuspended(ctx context.Context, projID, id string) (bool, error) {
+	res, err := s.Exec(ctx, `
+        DELETE FROM smtp_servers
+        WHERE project_id = ? AND id = ? AND platform_suspended_at IS NULL
+    `, projID, id)
+	if err != nil {
+		return false, err
+	}
+
+	n, err := res.RowsAffected()
+
+	return n > 0, err
+}
+
 // RecordTest files a connection test and returns the status it left.
 // The remote reply in testErr is kept to safetext.RemoteTextMax bytes.
 // A passing test puts an invalid server back to enabled and a failing
@@ -279,13 +350,13 @@ func (s *Store) PickEnabled(ctx context.Context, projID, senderEmail string) (*s
 func (s *Store) scanServer(r interface{ Scan(...any) error }) (*ssmodel.Server, error) {
 	var srv ssmodel.Server
 	var allowed, allowedDomains, providerConfig string
-	var validatedAt, lastSeenAt sql.NullTime
+	var validatedAt, lastSeenAt, suspendedAt sql.NullTime
 	if err := r.Scan(&srv.ID, &srv.ProjectID, &srv.CreatedBy, &srv.Name, &srv.Host,
 		&srv.Port, &srv.Username, &srv.Password, &srv.Encryption, &srv.SkipDKIM, &allowed, &allowedDomains,
 		database.Str(&srv.GroupID), &srv.Priority,
 		&srv.Status, &srv.ValidationError, &validatedAt, &srv.CreatedAt,
 		&srv.SESTopicARN, &srv.Provider, &providerConfig,
-		database.Str(&srv.NodeID), &lastSeenAt); err != nil {
+		database.Str(&srv.NodeID), &lastSeenAt, &suspendedAt); err != nil {
 		return nil, err
 	}
 
@@ -298,6 +369,14 @@ func (s *Store) scanServer(r interface{ Scan(...any) error }) (*ssmodel.Server, 
 
 	if lastSeenAt.Valid {
 		srv.LastSeenAt = new(lastSeenAt.Time)
+	}
+
+	// Here and nowhere else, so every reader of the status, delivery
+	// first, sees a suspended node as disabled.
+	if suspendedAt.Valid {
+		srv.PlatformSuspendedAt = new(suspendedAt.Time)
+		srv.Status = ssmodel.StatusDisabled
+		srv.ValidationError = ssmodel.PlatformSuspendedNote
 	}
 
 	plain, err := s.crypto.Decrypt(srv.Password)

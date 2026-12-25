@@ -131,6 +131,7 @@ func (h *Handler) Create(c fiber.Ctx) error {
 		AccountType:   usermodel.AccountLocal,
 		Admin:         in.Admin,
 		EmailVerified: true,
+		EmailProven:   true,
 	}
 	if in.Password != "" {
 		hash, err := authenticator.HashPassword(in.Password)
@@ -168,6 +169,12 @@ func (h *Handler) Update(c fiber.Ctx) error {
 
 	if isSelf(c, u.ID) && (in.Admin != nil || in.Disabled != nil) {
 		return response.Forbidden(c, "cannot change your own admin or disabled flags")
+	}
+
+	// Reclaiming removes the second factor without a code, so it is
+	// refused on yourself for the reason ResetTOTP is.
+	if isSelf(c, u.ID) && in.EmailProven != nil {
+		return response.Forbidden(c, "cannot change whether your own address is proven")
 	}
 
 	emailChanged := in.Email != "" && in.Email != u.Email
@@ -209,6 +216,13 @@ func (h *Handler) Update(c fiber.Ctx) error {
 		u.EmailVerified = *in.EmailVerified
 	}
 
+	// TRUE is not written with the row. It hands the account over, which
+	// is Reclaim's to do in one step below.
+	reclaim := in.EmailProven != nil && *in.EmailProven && !u.EmailProven
+	if in.EmailProven != nil && !*in.EmailProven {
+		u.EmailProven = false
+	}
+
 	// Put, deliberately: this is the administrator's editor for the whole
 	// row, every column it writes is a field on that form, and
 	// last-writer-wins between two administrators editing one account is
@@ -233,6 +247,33 @@ func (h *Handler) Update(c fiber.Ctx) error {
 		return response.Internal(c, err)
 	}
 
+	if reclaim {
+		// The password in this request, or none: the stored one was
+		// chosen by whoever registered the address.
+		hash := ""
+		if in.Password != "" {
+			hash = u.PasswordHash
+		}
+
+		if reclaim, err = h.Runtime.Store.User.Reclaim(c.Context(), u.ID, hash); err != nil {
+			return response.Internal(c, err)
+		}
+	}
+
+	if reclaim {
+		slog.Info("users: account reclaimed", "user_id", u.ID)
+		h.auditAdminAct(c, amodel.TypeAccountReclaimed, "address of "+u.Email+
+			" marked as proven by admin, earlier password, passkeys and second factor removed")
+
+		if u, err = h.Runtime.Store.User.GetByID(c.Context(), u.ID); err != nil {
+			return response.Internal(c, err)
+		}
+
+		if u == nil {
+			return response.NotFound(c, "user not found")
+		}
+	}
+
 	// An administrator setting a password evicts whoever was using the
 	// old one, exactly as the two self-service paths do. This is the
 	// path an admin reaches for when an account is compromised, and
@@ -243,7 +284,7 @@ func (h *Handler) Update(c fiber.Ctx) error {
 	//
 	// Disabling ends the sessions too, so enabling the account again does
 	// not bring back whoever was signed in.
-	if in.Password != "" || (u.Disabled && !wasDisabled) {
+	if in.Password != "" || reclaim || (u.Disabled && !wasDisabled) {
 		if _, err := h.Runtime.Store.Session.RevokeAllForUser(c.Context(), u.ID); err != nil {
 			slog.Warn("users: revoking sessions after an admin update failed",
 				"user_id", u.ID, "err", err)
@@ -255,7 +296,7 @@ func (h *Handler) Update(c fiber.Ctx) error {
 	// A mailed link names the account, not the address it went to. Left
 	// alive across an address change, a link in the OLD mailbox still
 	// sets the password.
-	if in.Password != "" || emailChanged {
+	if in.Password != "" || reclaim || emailChanged {
 		if err := h.Runtime.Store.PasswordReset.InvalidateForUser(c.Context(), u.ID, time.Now().UTC()); err != nil {
 			slog.Warn("users: invalidating reset tokens after an admin update failed",
 				"user_id", u.ID, "err", err)
@@ -459,6 +500,91 @@ func (h *Handler) ResetPasskeys(c fiber.Ctx) error {
 	h.Runtime.Audit.Security(c, ev)
 
 	return response.Success(c, PasskeyResetResponse{Removed: n})
+}
+
+// Identities lists the identity provider accounts bound to a user, so an
+// administrator can see who a provider sign-in opens this account for.
+func (h *Handler) Identities(c fiber.Ctx) error {
+	u, err := h.Runtime.Store.User.GetByID(c.Context(), c.Params("id"))
+	if err != nil {
+		return response.Internal(c, err)
+	}
+
+	if u == nil {
+		return response.NotFound(c, "user not found")
+	}
+
+	bound, err := h.Runtime.Store.OAuthIdentity.ListForUser(c.Context(), u.ID)
+	if err != nil {
+		return response.Internal(c, err)
+	}
+
+	providers, err := h.Runtime.Store.OAuthProvider.List(c.Context())
+	if err != nil {
+		return response.Internal(c, err)
+	}
+
+	names := make(map[string]string, len(providers))
+	for _, p := range providers {
+		names[p.ID] = p.Name
+	}
+
+	out := make([]LinkedIdentity, 0, len(bound))
+	for _, id := range bound {
+		out = append(out, LinkedIdentity{
+			ProviderID:   id.ProviderID,
+			ProviderName: names[id.ProviderID],
+			Subject:      id.Subject,
+			Email:        id.Email,
+			CreatedAt:    id.CreatedAt,
+			LastLoginAt:  id.LastLoginAt,
+		})
+	}
+
+	return response.Success(c, IdentitiesResponse{Identities: out})
+}
+
+// UnlinkIdentity removes an account's connection to one identity
+// provider, for a person the provider has given a new subject. The next
+// sign-in there with the account's address links again, so its sessions
+// end here and it is refused on yourself, as the other resets are.
+func (h *Handler) UnlinkIdentity(c fiber.Ctx) error {
+	id := c.Params("id")
+	if isSelf(c, id) {
+		return response.Forbidden(c, "cannot unlink your own identity, ask another administrator")
+	}
+
+	u, err := h.Runtime.Store.User.GetByID(c.Context(), id)
+	if err != nil {
+		return response.Internal(c, err)
+	}
+
+	if u == nil {
+		return response.NotFound(c, "user not found")
+	}
+
+	providerID := c.Params("providerId")
+	removed, err := h.Runtime.Store.OAuthIdentity.Unlink(c.Context(), u.ID, providerID)
+	if err != nil {
+		return response.Internal(c, err)
+	}
+
+	if !removed {
+		return response.NotFound(c, "this user has no identity at that provider")
+	}
+
+	h.endSessions(c.Context(), u.ID, "identity unlinked")
+	h.auditAdminAct(c, amodel.TypeIdentityUnlinked, "identity at provider "+providerID+" unlinked by admin for "+u.Email)
+
+	return response.NoContent(c)
+}
+
+// auditAdminAct records what an administrator did to another account.
+func (h *Handler) auditAdminAct(c fiber.Ctx, evType, detail string) {
+	ev := &amodel.Event{Type: evType, Status: fiber.StatusOK, Detail: detail}
+	ev.ActorID, ev.ActorEmail = domain.GetRequestContext(c).Actor()
+
+	h.Runtime.Audit.Security(c, ev)
 }
 
 // RevokeSessions kills every session the user holds. Allowed on

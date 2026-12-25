@@ -3,6 +3,7 @@
 package subscriberlist
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/response"
 	"github.com/yousysadmin/mailyard/internal/core/validation"
 	"github.com/yousysadmin/mailyard/internal/domain"
+	"github.com/yousysadmin/mailyard/internal/domain/subscriber"
 	submodel "github.com/yousysadmin/mailyard/internal/models/subscriber"
 	slmodel "github.com/yousysadmin/mailyard/internal/models/subscriberlist"
 )
@@ -362,7 +364,8 @@ func (h *Handler) Subscribe(c fiber.Ctx) error {
 		return response.Internal(c, err)
 	}
 
-	if sub == nil {
+	existing := sub != nil
+	if !existing {
 		// A new address is a new subscriber and counts against the plan.
 		release, err := quota.HoldResource(c.Context(), h.Runtime.Store, rc.Project.ID, quota.ResSubscribers, 1)
 		if err != nil {
@@ -383,6 +386,10 @@ func (h *Handler) Subscribe(c fiber.Ctx) error {
 	}
 
 	if in.CustomFields != nil {
+		if reason := subscriber.CustomFieldsRefusal(sub.CustomFields, in.CustomFields); reason != "" {
+			return subscriber.RefuseCustomFields(c, reason)
+		}
+
 		sub.CustomFields = in.CustomFields
 	}
 
@@ -396,10 +403,19 @@ func (h *Handler) Subscribe(c fiber.Ctx) error {
 
 	// A subscribe call re-activates an unsubscribed address: the
 	// caller asserts fresh consent.
-	sub.Status = submodel.StatusSubscribed
-	sub.UnsubscribedAt = nil
-	if err := h.Runtime.Store.Subscriber.Put(c.Context(), sub); err != nil {
+	if existing {
+		sub, err = h.resubscribe(c.Context(), sub)
+	} else {
+		sub.Status = submodel.StatusSubscribed
+		err = h.Runtime.Store.Subscriber.Put(c.Context(), sub)
+	}
+
+	if err != nil {
 		return response.Internal(c, err)
+	}
+
+	if sub == nil {
+		return response.Conflict(c, "the subscriber was deleted by another request, try again")
 	}
 
 	if err := h.Runtime.Store.SubscriberList.AddMember(c.Context(), rc.Project.ID, l.ID, sub.ID); err != nil {
@@ -412,6 +428,17 @@ func (h *Handler) Subscribe(c fiber.Ctx) error {
 	}
 
 	return response.Created(c, SubscribeResponse{Subscriber: sub, ListID: l.ID})
+}
+
+// resubscribe writes the profile and lifts a global unsubscribe. Nil
+// when the subscriber is gone.
+func (h *Handler) resubscribe(ctx context.Context, sub *submodel.Subscriber) (*submodel.Subscriber, error) {
+	updated, err := h.Runtime.Store.Subscriber.UpdateProfile(ctx, sub)
+	if err != nil || updated == nil {
+		return nil, err
+	}
+
+	return h.Runtime.Store.Subscriber.SetStatus(ctx, sub.ProjectID, sub.ID, submodel.StatusSubscribed)
 }
 
 // UnsubscribeByEmail records a per-list opt-out.

@@ -25,6 +25,9 @@ export const relayNodesApi = {
     }>('/admin/relay-nodes/'),
   approve: (id: string) => api.post<{ status: string }>(`/admin/relay-nodes/${id}/approve`),
   suspend: (id: string) => api.post<{ status: string }>(`/admin/relay-nodes/${id}/suspend`),
+  // Takes back the platform's suspension of a project's node and leaves
+  // the project's own status as it was.
+  lift: (id: string) => api.post<{ status: string }>(`/admin/relay-nodes/${id}/lift-suspension`),
   remove: (id: string) => api.delete(`/admin/relay-nodes/${id}`),
   // The emergency lever: the private authority that signs every node
   // certificate, and every node identity with it. Nothing comes back on

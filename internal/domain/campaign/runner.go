@@ -24,6 +24,7 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/store"
 	"github.com/yousysadmin/mailyard/internal/core/tracking"
 	"github.com/yousysadmin/mailyard/internal/domain/email"
+	"github.com/yousysadmin/mailyard/internal/domain/subscriberlist"
 	cmodel "github.com/yousysadmin/mailyard/internal/models/campaign"
 	emailmodel "github.com/yousysadmin/mailyard/internal/models/email"
 	nmodel "github.com/yousysadmin/mailyard/internal/models/notification"
@@ -55,9 +56,6 @@ const maxHandoffs = 10
 func deferral(attempts int) time.Duration {
 	return min(time.Minute<<min(max(attempts, 0), 10), 30*time.Minute)
 }
-
-// msgOptedOut is the reason a message to a per-list opt-out carries.
-const msgOptedOut = "opted out of the list"
 
 // Runner drains sending campaigns: fan-out on first claim, then
 // throttled batches of pending messages rendered per subscriber and
@@ -397,7 +395,7 @@ func (r *Runner) fanOut(ctx context.Context, c *cmodel.Campaign) error {
 	for _, sub := range optedOut {
 		msgs = append(msgs, &cmodel.Message{
 			CampaignID: c.ID, SubscriberID: sub.ID,
-			Status: cmodel.MsgSkipped, ErrorMessage: msgOptedOut,
+			Status: cmodel.MsgSkipped, ErrorMessage: subscriberlist.RefusedOptedOut,
 		})
 	}
 
@@ -458,6 +456,14 @@ func (r *Runner) deliverBatch(ctx context.Context, c *cmodel.Campaign, batch []*
 		} else if status != cmodel.StatusSending {
 			r.Log.Info("campaign: batch stopped early",
 				"campaign_id", c.ID, "status", status, "queued", queued, "remaining", len(batch)-queued-failed-deferred)
+
+			// A cancel during the fan-out skipped what was pending
+			// before there was anything to skip.
+			if status == cmodel.StatusCancelled {
+				if _, serr := r.Store.Campaign.SkipPending(ctx, c.ID, "campaign cancelled"); serr != nil {
+					r.Log.Error("campaign: skip pending", "campaign_id", c.ID, "err", serr)
+				}
+			}
 
 			return false
 		}
@@ -537,24 +543,15 @@ func (r *Runner) putOff(ctx context.Context, c *cmodel.Campaign, m *cmodel.Messa
 // deliverMessage renders the campaign template for one subscriber and
 // queues the email.
 func (r *Runner) deliverMessage(ctx context.Context, c *cmodel.Campaign, m *cmodel.Message, b *batchMemo) error {
-	sub, err := r.Store.Subscriber.Get(ctx, c.ProjectID, m.SubscriberID)
+	// Asked again here, because an opt-out made after the fan-out counts
+	// as much as one made before it.
+	sub, refused, err := subscriberlist.Consent(ctx, r.Store, c.ProjectID, c.ListID, m.SubscriberID)
 	if err != nil {
 		return err
 	}
 
-	if sub == nil || sub.Status != submodel.StatusSubscribed {
-		return r.Store.Campaign.SettleMessage(ctx, m.ID, "", cmodel.MsgSkipped, "subscriber missing or no longer subscribed")
-	}
-
-	// An opt-out from this list made after the fan-out counts as much
-	// as one made before it.
-	optedOut, err := r.Store.SubscriberList.IsOptedOut(ctx, c.ProjectID, c.ListID, sub.ID)
-	if err != nil {
-		return err
-	}
-
-	if optedOut {
-		return r.Store.Campaign.SettleMessage(ctx, m.ID, "", cmodel.MsgSkipped, msgOptedOut)
+	if refused != "" {
+		return r.Store.Campaign.SettleMessage(ctx, m.ID, "", cmodel.MsgSkipped, refused)
 	}
 
 	out, t, err := renderForSubscriber(ctx, b.resolveTemplate, c, m.Variant, sub)
@@ -588,6 +585,7 @@ func (r *Runner) deliverMessage(ctx context.Context, c *cmodel.Campaign, m *cmod
 		Route:          email.Route{GroupID: c.SMTPGroupID},
 		DisableSigning: c.DisableSigning,
 		TemplateName:   t.Name,
+		CampaignID:     c.ID,
 	}
 	if err := r.EmailService.AttachTemplateFiles(ctx, c.ProjectID, t, req); err != nil {
 		return err
@@ -599,7 +597,7 @@ func (r *Runner) deliverMessage(ctx context.Context, c *cmodel.Campaign, m *cmod
 	// the email existed and the message was still pending, and a second
 	// runner, a crash or a pause and resume in it sent the recipient a
 	// second copy.
-	claimed, err := r.Store.Campaign.QueueMessage(ctx, m.ID, req.ID)
+	claimed, err := r.Store.Campaign.QueueMessage(ctx, m.ID, req.ID, sub.Email)
 	if err != nil || !claimed {
 		return err
 	}

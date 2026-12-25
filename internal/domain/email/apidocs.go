@@ -40,10 +40,11 @@ func APIDocs() []apidoc.Route {
 				"makes a retry safe: a second request carrying the same key answers 200 with " +
 				"what the first one produced - the message it queued, or the capture it stored - " +
 				"and `replayed: true`, to a caller allowed to read it (`emails:read`, " +
-				"`sandbox:read` for a capture, never a real message to a sandbox " +
-				"credential) and 409 to anyone else, a duplicate arriving " +
+				"`sandbox:read` for a capture) and 409 to anyone else, a duplicate arriving " +
 				"while the first is still running answers 409, and the key is forgotten after " +
-				"a day. A request that fails releases its key.",
+				"a day. Captures and real sends keep their keys apart. " +
+				"A request that fails releases its key. " +
+				"`send_at` may be at most 90 days ahead.",
 			Request: sendInput{},
 			Responses: []apidoc.Response{
 				apidoc.Created("Queued.", SendResponse{}),
@@ -62,8 +63,8 @@ func APIDocs() []apidoc.Route {
 				"`headers` behaves as on /emails/send. " +
 				"A SANDBOX credential answers 201 with " +
 				"`{\"sandbox_email\": {...}, \"sandboxed\": true}` instead, for the " +
-				"reason given on /emails/send. `sandbox: true` and `Idempotency-Key` behave " +
-				"as on /emails/send.",
+				"reason given on /emails/send. `sandbox: true`, `Idempotency-Key` and " +
+				"`send_at` behave as on /emails/send.",
 			Request: templateSendInput{},
 			Responses: []apidoc.Response{
 				apidoc.Created("Queued.", SendResponse{}),
@@ -212,7 +213,9 @@ func APIDocs() []apidoc.Route {
 			Description: "Only a message in a terminal failed state can be retried. A message older than the " +
 				"body or attachment retention window answers 409, since its content may be gone, and so " +
 				"does one whose every recipient is now suppressed. Recipients suppressed since the failure " +
-				"are dropped from the retry.",
+				"are dropped from the retry. Campaign mail also answers 409 when the subscriber is gone, " +
+				"is no longer subscribed or has opted out of the campaign's list, and when the campaign " +
+				"was deleted.",
 			PathParams: []apidoc.Param{{Name: "id", Format: "uuid"}},
 			Responses: []apidoc.Response{
 				apidoc.OK("The requeued email.", EmailResponse{}),

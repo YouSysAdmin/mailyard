@@ -153,8 +153,8 @@ func (t *sesTransport) Send(ctx context.Context, msg *smtpclient.Message) error 
 	if len(raw) > sesMaxRawBytes {
 		return &sesFailure{
 			permanent: true,
-			err: fmt.Errorf("message is %d bytes, over the %d byte limit SES accepts",
-				len(raw), sesMaxRawBytes),
+			err: &smtpclient.PrepareError{Err: fmt.Errorf("message is %d bytes, over the %d byte limit SES accepts",
+				len(raw), sesMaxRawBytes)},
 		}
 	}
 
@@ -224,6 +224,15 @@ func (f *sesFailure) Permanent() bool { return f.permanent }
 
 // ServerFault reports that the row's credentials were refused.
 func (f *sesFailure) ServerFault() bool { return f.fault }
+
+// aboutMessage reports whether SES refused the message, the request that
+// carried it or the domain it is from. The other permanent refusals, a suspended account
+// or a missing configuration set, are about the account.
+func (f *sesFailure) aboutMessage() bool {
+	return is[*sestypes.MessageRejected](f.err) ||
+		is[*sestypes.MailFromDomainNotVerifiedException](f.err) ||
+		is[*sestypes.BadRequestException](f.err)
+}
 
 // RejectedRecipient is always empty, and that is not a gap.
 //

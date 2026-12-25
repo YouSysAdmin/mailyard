@@ -200,6 +200,31 @@ func HoldResource(ctx context.Context, st *store.Store, projID string, resource 
 		return noop, nil
 	}
 
+	return hold(ctx, st, projID, resource, adding, limit, count, func(current int64) *Error {
+		return errf("plan %q allows at most %d %s (currently %d)", p.Name, limit, resource, current)
+	})
+}
+
+// MaxStylesheets is how many stylesheets one project may hold. Not a
+// plan limit: it is far past what a project writes by hand, and exists
+// so that a list of them has an end.
+const MaxStylesheets = 500
+
+// HoldStylesheets is HoldResource for stylesheets, which every project
+// is held to whatever its plan.
+func HoldStylesheets(ctx context.Context, st *store.Store, projID string, adding int64) (func(), error) {
+	return hold(ctx, st, projID, "stylesheets", adding, MaxStylesheets, counting(st.Stylesheet.Count),
+		func(current int64) *Error {
+			return errf("a project may hold at most %d stylesheets (currently %d)", MaxStylesheets, current)
+		})
+}
+
+// hold counts resource under its per-project lock and keeps the lock
+// for the caller's create, or answers refused.
+func hold(ctx context.Context, st *store.Store, projID, resource string, adding, limit int64,
+	count func(context.Context, string) (int64, error), refused func(current int64) *Error,
+) (func(), error) {
+	noop := func() {}
 	release := noop
 	if st.Locks != nil {
 		held, err := st.Locks.Hold(ctx, "quota."+resource, projID)
@@ -220,7 +245,7 @@ func HoldResource(ctx context.Context, st *store.Store, projID string, resource 
 	if current+adding > limit {
 		release()
 
-		return noop, errf("plan %q allows at most %d %s (currently %d)", p.Name, limit, resource, current)
+		return noop, refused(current)
 	}
 
 	return release, nil

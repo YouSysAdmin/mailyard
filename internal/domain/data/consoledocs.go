@@ -15,11 +15,12 @@ import "github.com/yousysadmin/mailyard/internal/core/apidoc"
 func ConsoleDocs() []apidoc.Route {
 	return []apidoc.Route{
 		{
-			Method:      "GET",
-			Path:        "/data/export",
-			Summary:     "Export data",
-			Description: "Needs the `data:read` permission.",
-			Responses:   []apidoc.Response{apidoc.OK("The result.", ExportResponse{})},
+			Method:  "GET",
+			Path:    "/data/export",
+			Summary: "Export data",
+			Description: "Needs the `data:read` permission. A section holds at most 50000 rows, and one " +
+				"that has more is named in `truncated`.",
+			Responses: []apidoc.Response{apidoc.OK("The result.", ExportResponse{})},
 		},
 		{
 			Method:      "POST",

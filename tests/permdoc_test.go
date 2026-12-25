@@ -240,3 +240,70 @@ func permOnResource(args []ast.Expr, byConst map[string]permission.Resource) (st
 
 	return "", false
 }
+
+// TestARouteOnTwoResourcesDocumentsBoth checks the second permission a
+// route asks for with permAlso, which the test above does not read. The
+// phrase is the one scripts/audit-permissions.py provisions a key from.
+func TestARouteOnTwoResourcesDocumentsBoth(t *testing.T) {
+	descriptions := map[string]string{}
+	for _, r := range append(openapi.Routes(), openapi.ConsoleRoutes()...) {
+		descriptions[r.Method+" "+apidoc.NormalizePath(r.Path)] = r.Description
+	}
+
+	_, files := parseRouter(t, 0)
+	byConst := resourceConstants(t)
+	actions := map[string]string{"ActionRead": "read", "ActionWrite": "write", "ActionDelete": "delete"}
+
+	found := 0
+	for _, file := range files {
+		prefix := groupPrefixes(file)
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || !callsAny(call.Args, "permAlso") {
+				return true
+			}
+
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+
+			recv, isIdent := sel.X.(*ast.Ident)
+			p, hasPath := groupPath(call.Args[0])
+			if !isIdent || !hasPath {
+				t.Errorf("a permAlso route this test cannot read: %s", sel.Sel.Name)
+
+				return true
+			}
+
+			key := strings.ToUpper(sel.Sel.Name) + " " +
+				apidoc.NormalizePath(strings.TrimPrefix(prefix[recv.Name]+p, "/api/v1"))
+			for _, arg := range call.Args {
+				also, ok := arg.(*ast.CallExpr)
+				if !ok || !callsAny([]ast.Expr{also}, "permAlso") || len(also.Args) != 2 {
+					continue
+				}
+
+				resource, okR := also.Args[0].(*ast.SelectorExpr)
+				action, okA := also.Args[1].(*ast.SelectorExpr)
+				if !okR || !okA {
+					t.Errorf("%s: permAlso takes the catalogue's constants", key)
+
+					continue
+				}
+
+				found++
+				want := "and the `" + string(byConst[resource.Sel.Name]) + ":" + actions[action.Sel.Name] + "` permission"
+				if !strings.Contains(descriptions[key], want) {
+					t.Errorf("%s: the description must say %q, it says %q", key, want, descriptions[key])
+				}
+			}
+
+			return true
+		})
+	}
+
+	if found == 0 {
+		t.Fatal("found no permAlso route, the routes.go parse is broken")
+	}
+}

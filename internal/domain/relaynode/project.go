@@ -55,6 +55,7 @@ func (h *Handler) ListMine(c fiber.Ctx) error {
 
 		if srv != nil {
 			v.Host, v.Port, v.Status = srv.Host, srv.Port, srv.Status
+			v.PlatformSuspendedAt = srv.PlatformSuspendedAt
 		}
 
 		// The project's own MX guidance, on the same rule the platform
@@ -72,16 +73,27 @@ func (h *Handler) ListMine(c fiber.Ctx) error {
 	return response.Success(c, out)
 }
 
+// platformSuspended is what a project is told about a node the platform
+// took out of service.
+const platformSuspended = "a platform administrator suspended this relay node, " +
+	"and only a platform administrator can lift that"
+
 // ApproveMine lets one of the project's nodes start carrying its mail.
+// It does not lift the platform's suspension, which the store checks in
+// the same statement that approves.
 func (h *Handler) ApproveMine(c fiber.Ctx) error {
 	node, srv, resp, ok := h.projectNode(c)
 	if !ok {
 		return resp
 	}
 
-	if err := h.Runtime.Store.SMTPServer.SetStatus(c.Context(),
-		node.ProjectID, srv.ID, ssmodel.StatusEnabled, "", nil); err != nil {
+	approved, err := h.Runtime.Store.SMTPServer.ApproveNode(c.Context(), node.ProjectID, srv.ID)
+	if err != nil {
 		return response.Internal(c, err)
+	}
+
+	if !approved {
+		return response.Forbidden(c, platformSuspended)
 	}
 
 	h.log().Info("relay node approved by its project",
@@ -114,6 +126,10 @@ func (h *Handler) SuspendMine(c fiber.Ctx) error {
 // project's group with nothing behind it - and since the freshness
 // rule only applies to rows a node still claims, that orphan would
 // look like an ordinary server and be handed mail forever.
+//
+// Refused while the platform has the node suspended. The suspension is
+// on the server row, so removing the node and enrolling the same host
+// again would otherwise be a way around it.
 func (h *Handler) DeleteMine(c fiber.Ctx) error {
 	rc := domain.GetRequestContext(c)
 
@@ -126,14 +142,30 @@ func (h *Handler) DeleteMine(c fiber.Ctx) error {
 		return response.NotFound(c, "relay node not found")
 	}
 
+	// The server row first, since it is the one that can refuse. A
+	// failure after it leaves a node with no server, which carries
+	// nothing and can be removed again.
+	gone, err := h.Runtime.Store.SMTPServer.DeleteUnlessSuspended(c.Context(), node.ProjectID, node.ServerID)
+	if err != nil {
+		return response.Internal(c, err)
+	}
+
+	if !gone {
+		srv, err := h.Runtime.Store.SMTPServer.Get(c.Context(), node.ProjectID, node.ServerID)
+		if err != nil {
+			return response.Internal(c, err)
+		}
+
+		if srv != nil {
+			return response.Forbidden(c, platformSuspended)
+		}
+	}
+
 	if err := h.Runtime.Store.RelayNode.Delete(c.Context(), node.ID); err != nil {
 		return response.Internal(c, err)
 	}
 
 	h.forgetIssued(c, node.ID)
-	if err := h.Runtime.Store.SMTPServer.Delete(c.Context(), node.ProjectID, node.ServerID); err != nil {
-		return response.Internal(c, err)
-	}
 
 	h.log().Info("relay node removed by its project",
 		"node_id", node.ID, "project_id", node.ProjectID)

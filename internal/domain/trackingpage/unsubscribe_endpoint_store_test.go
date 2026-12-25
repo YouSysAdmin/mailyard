@@ -89,9 +89,13 @@ func newUnsubscribeFixture(t *testing.T, status string) *unsubscribeFixture {
 		t.Fatalf("seed campaign: %v", err)
 	}
 
-	msg := &cmodel.Message{ID: ids.New(), CampaignID: cam.ID, SubscriberID: sub.ID, Status: cmodel.MsgSent}
+	msg := &cmodel.Message{ID: ids.New(), CampaignID: cam.ID, SubscriberID: sub.ID, Status: cmodel.MsgPending}
 	if err := camps.BulkCreateMessages(ctx, []*cmodel.Message{msg}); err != nil {
 		t.Fatalf("seed message: %v", err)
+	}
+
+	if ok, err := camps.QueueMessage(ctx, msg.ID, ids.New(), sub.Email); err != nil || !ok {
+		t.Fatalf("claim message: %v, %v", ok, err)
 	}
 
 	// The handler logs every step. Not into the test output.
@@ -344,5 +348,133 @@ func TestATransactionalOptOutStillWritesAScopedSuppression(t *testing.T) {
 
 	if got := f.status(); got != submodel.StatusSubscribed {
 		t.Errorf("status = %q, want subscribed - a transactional opt-out is not a campaign one", got)
+	}
+}
+
+// replaceSubscriber deletes the fixture's subscriber and adds the same
+// address again, back on the list, which gives it a new id.
+func (f *unsubscribeFixture) replaceSubscriber() {
+	f.t.Helper()
+	if err := f.st.Subscriber.Delete(f.ctx, f.project, f.sub.ID); err != nil {
+		f.t.Fatal(err)
+	}
+
+	f.sub = &submodel.Subscriber{ProjectID: f.project, Email: f.sub.Email}
+	if err := f.st.Subscriber.Put(f.ctx, f.sub); err != nil {
+		f.t.Fatal(err)
+	}
+
+	if err := f.st.SubscriberList.AddMember(f.ctx, f.project, f.list, f.sub.ID); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// inAudience reports whether the next campaign to the list would mail
+// the fixture's address.
+func (f *unsubscribeFixture) inAudience() bool {
+	f.t.Helper()
+	l, err := f.st.SubscriberList.Get(f.ctx, f.project, f.list)
+	if err != nil || l == nil {
+		f.t.Fatalf("read list: %v", err)
+	}
+
+	to, _, err := f.st.SubscriberList.ResolveAudience(f.ctx, f.st.Subscriber, f.project, l)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+
+	return len(to) > 0
+}
+
+// The link names a message, and the message a subscriber who has since
+// been deleted and added again under a new id. Every form of the opt-out
+// still takes the address out of the audience.
+func TestAnOldLinkOptsOutASubscriberAddedAgain(t *testing.T) {
+	for _, body := range []string{"List-Unsubscribe=One-Click", "scope=all", "scope=list"} {
+		t.Run(body, func(t *testing.T) {
+			f := newUnsubscribeFixture(t, submodel.StatusSubscribed)
+			f.replaceSubscriber()
+			if !f.inAudience() {
+				t.Fatal("the address is not in the audience to begin with")
+			}
+
+			if code, _ := f.do(http.MethodPost, f.path(), body, true); code != http.StatusOK {
+				t.Fatalf("POST: %d, want 200", code)
+			}
+
+			if f.inAudience() {
+				t.Error("the page confirmed the opt-out and the address is still in the audience")
+			}
+
+			if f.stamped() == nil {
+				t.Error("the message was not stamped")
+			}
+		})
+	}
+}
+
+// The subscriber moved to another address and the one the message went
+// to was added anew. The person holding the link is behind the second.
+func TestTheLinkOptsOutTheAddressItWasSentTo(t *testing.T) {
+	f := newUnsubscribeFixture(t, submodel.StatusSubscribed)
+	moved := *f.sub
+	moved.Email = "moved@example.test"
+	if _, err := f.st.Subscriber.UpdateProfile(f.ctx, &moved); err != nil {
+		t.Fatal(err)
+	}
+
+	again := &submodel.Subscriber{ProjectID: f.project, Email: f.sub.Email}
+	if err := f.st.Subscriber.Put(f.ctx, again); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, _ := f.do(http.MethodPost, f.path(), "scope=all", true); code != http.StatusOK {
+		t.Fatalf("POST: %d, want 200", code)
+	}
+
+	got, err := f.st.Subscriber.Get(f.ctx, f.project, again.ID)
+	if err != nil || got == nil || got.Status != submodel.StatusUnsubscribed {
+		t.Errorf("the address the message went to is %+v (%v), want unsubscribed", got, err)
+	}
+}
+
+// Nothing was written down, so nothing is confirmed: not the page, not
+// the stamp the campaign counts, not an event.
+func TestNoSuccessPageWhenNothingWasRecorded(t *testing.T) {
+	cases := map[string]struct {
+		body  string
+		setup func(f *unsubscribeFixture)
+	}{
+		"the subscriber is gone": {"List-Unsubscribe=One-Click", func(f *unsubscribeFixture) {
+			if err := f.st.Subscriber.Delete(f.ctx, f.project, f.sub.ID); err != nil {
+				f.t.Fatal(err)
+			}
+		}},
+		"the address is unknown": {"scope=all", func(f *unsubscribeFixture) {
+			f.replaceSubscriber()
+			if _, err := f.st.Campaign.(*campaign.Store).DB().ExecContext(f.ctx,
+				`UPDATE campaign_messages SET recipient = '' WHERE id = $1`, f.msg.ID); err != nil {
+				f.t.Fatal(err)
+			}
+		}},
+		"the list is gone": {"scope=list", func(f *unsubscribeFixture) {
+			if err := f.st.SubscriberList.Delete(f.ctx, f.project, f.list); err != nil {
+				f.t.Fatal(err)
+			}
+		}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newUnsubscribeFixture(t, submodel.StatusSubscribed)
+			tc.setup(f)
+			code, body := f.do(http.MethodPost, f.path(), tc.body, true)
+			if code != http.StatusNotFound || !strings.Contains(body, "Not unsubscribed") {
+				t.Errorf("POST: %d %q, want a 404 saying so", code, body)
+			}
+
+			if f.stamped() != nil || f.events() != 0 {
+				t.Error("the campaign counts an opt-out nobody recorded")
+			}
+		})
 	}
 }

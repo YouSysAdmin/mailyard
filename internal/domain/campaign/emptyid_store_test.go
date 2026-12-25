@@ -108,11 +108,11 @@ func TestOnlyTheClaimHolderSettlesAMessage(t *testing.T) {
 	}
 
 	mine := ids.New()
-	if ok, err := s.QueueMessage(ctx, msg.ID, mine); err != nil || !ok {
+	if ok, err := s.QueueMessage(ctx, msg.ID, mine, "ada@x.test"); err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
 
-	if ok, err := s.QueueMessage(ctx, msg.ID, ids.New()); err != nil || ok {
+	if ok, err := s.QueueMessage(ctx, msg.ID, ids.New(), "ada@x.test"); err != nil || ok {
 		t.Fatalf("a second claim: %v %v, want refused", ok, err)
 	}
 
@@ -134,7 +134,7 @@ func TestOnlyTheClaimHolderSettlesAMessage(t *testing.T) {
 
 	expect("released", cmodel.MsgPending, "")
 
-	if ok, err := s.QueueMessage(ctx, msg.ID, mine); err != nil || !ok {
+	if ok, err := s.QueueMessage(ctx, msg.ID, mine, "ada@x.test"); err != nil || !ok {
 		t.Fatalf("claim again: %v %v", ok, err)
 	}
 

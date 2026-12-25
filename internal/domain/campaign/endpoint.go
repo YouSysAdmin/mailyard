@@ -306,7 +306,8 @@ func (h *Handler) Update(c fiber.Ctx) error {
 	return response.Success(c, CampaignResponse{Campaign: updated})
 }
 
-// Delete removes a campaign that never ran (draft or cancelled).
+// Delete removes a draft, or a campaign cancelled before anything was
+// sent.
 func (h *Handler) Delete(c fiber.Ctx) error {
 	rc := domain.GetRequestContext(c)
 	cam, err := h.Runtime.Store.Campaign.Get(c.Context(), rc.Project.ID, c.Params("id"))
@@ -322,8 +323,14 @@ func (h *Handler) Delete(c fiber.Ctx) error {
 		return response.Conflict(c, "only draft or cancelled campaigns can be deleted")
 	}
 
-	if err := h.Runtime.Store.Campaign.Delete(c.Context(), rc.Project.ID, cam.ID); err != nil {
+	deleted, err := h.Runtime.Store.Campaign.Delete(c.Context(), rc.Project.ID, cam.ID)
+	if err != nil {
 		return response.Internal(c, err)
+	}
+
+	if !deleted {
+		return response.Conflict(c, "some of this campaign's messages were sent or are still waiting, "+
+			"so it cannot be deleted: the unsubscribe links in delivered mail need it")
 	}
 
 	return response.NoContent(c)

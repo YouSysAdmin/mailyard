@@ -11,6 +11,7 @@ import (
 	"github.com/yousysadmin/mailyard/internal/database"
 	"github.com/yousysadmin/mailyard/internal/database/dbtest"
 	smodel "github.com/yousysadmin/mailyard/internal/models/session"
+	usermodel "github.com/yousysadmin/mailyard/internal/models/user"
 )
 
 // seedSessions gives one user three live sessions and returns their ids.
@@ -30,8 +31,8 @@ func seedSessions(t *testing.T, s *Store, ctx context.Context) (userID string, s
 			ID: ids.New(), UserID: userID, UserAgent: "curl", IP: "10.0.0.1",
 			ExpiresAt: now.Add(time.Hour),
 		}
-		if err := s.Put(ctx, m); err != nil {
-			t.Fatalf("seed session: %v", err)
+		if opened, err := s.Open(ctx, m, &usermodel.User{ID: userID}); err != nil || !opened {
+			t.Fatalf("seed session: %v, %v", opened, err)
 		}
 
 		sessions = append(sessions, m.ID)

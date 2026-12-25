@@ -18,7 +18,11 @@ func APIDocs() []apidoc.Route {
 				"broader grant than any other read route hands out.\n\n" +
 				"No secret is included: SMTP passwords, key hashes, TOTP seeds and " +
 				"signing secrets are omitted because the models carry `json:\"-\"`, " +
-				"which a test verifies against the real bytes.",
+				"which a test verifies against the real bytes.\n\n" +
+				"A section holds at most 50000 rows, and one that has more is named in " +
+				"`truncated`. The document is streamed: a failure part way closes the " +
+				"connection before the end of it. Two exports run at a time per project " +
+				"(429) and eight per server process (503).",
 			Responses: []apidoc.Response{apidoc.OK("The snapshot.", ExportResponse{})},
 		},
 	}

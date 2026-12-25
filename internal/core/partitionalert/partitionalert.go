@@ -149,8 +149,10 @@ func digest(h partition.Health) (subject, html, text string) {
 			"What happens at the ceiling: every queue claim has to lock every live "+
 			"partition, and past this number concurrent claims fail with \"out of "+
 			"shared memory\" - which stops delivery rather than slowing it.\n\n"+
-			"Why it is growing: retention_days is 0, meaning keep everything. That "+
-			"adds 365 partitions a year and drops none.\n\n"+
+			"Why it is growing: usually retention_days is 0, meaning keep everything. "+
+			"That adds 365 partitions a year and drops none. With a window set, the "+
+			"other cause is mail scheduled far ahead: a partition holding a message "+
+			"that still waits is kept until it is sent or cancelled.\n\n"+
 			"Either fixes it:\n"+
 			"  - set a retention window, and spent partitions are dropped nightly\n"+
 			"  - raise max_locks_per_transaction on the database, which needs a restart\n",

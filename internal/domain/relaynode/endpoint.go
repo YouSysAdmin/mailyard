@@ -107,18 +107,21 @@ func (h *Handler) Register(c fiber.Ctx) error {
 			"for a project node (the operator can set sending.allow_private_smtp_targets to permit it)")
 	}
 
-	// ONE node per hostname, across every project and the pool. The
-	// certificate minted below is for THIS host, and a worker checks a
-	// node's certificate against the host it dialled - so a tenant
-	// enrolling under a platform node's name held a certificate the
-	// platform's own workers would have accepted, and needed only a
-	// route between them to receive the shared pool's mail.
-	taken, terr := h.hostTaken(c.Context(), host)
-	if terr != nil {
-		return response.Internal(c, terr)
+	// One node per hostname within a project, and within the pool. Not
+	// across them: nobody proves a name here, so one project holding it
+	// would keep its real owner out. Two nodes signed for one name are
+	// safe, because a worker accepts only the certificate on record for
+	// the node id it dials - see WorkerIdentity.WorkerTLS.
+	holder, herr := h.hostHolder(c.Context(), projID, host)
+	if herr != nil {
+		return response.Internal(c, herr)
 	}
 
-	if taken {
+	if holder != nil {
+		if holder.PlatformSuspendedAt != nil {
+			return response.Forbidden(c, platformSuspended)
+		}
+
 		return response.Conflict(c, "a relay node is already enrolled as "+host)
 	}
 
@@ -555,29 +558,28 @@ func newToken() (string, error) {
 	return "rnt_" + hex.EncodeToString(buf), nil
 }
 
-// hostTaken reports whether any enrolled node, in any project or the
-// pool, already answers to host. The fleet is small enough to read
-// whole: an installation runs tens of nodes, not thousands. Both sides
-// are compared canonical, so an address is one host however a stored
-// row spells it.
-func (h *Handler) hostTaken(ctx context.Context, host string) (bool, error) {
-	nodes, err := h.Runtime.Store.RelayNode.ListAll(ctx)
+// hostHolder returns the delivery row of the node already enrolled as
+// host in projID, or nil. An empty projID is the pool, which is a scope
+// of its own. Both sides are compared canonical, so an address is one
+// host however a stored row spells it.
+func (h *Handler) hostHolder(ctx context.Context, projID, host string) (*ssmodel.Shared, error) {
+	nodes, err := h.Runtime.Store.RelayNode.List(ctx, projID)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 
 	for _, n := range nodes {
 		srv, err := h.serverFor(ctx, n)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 
 		if srv != nil && canonicalHost(srv.Host) == canonicalHost(host) {
-			return true, nil
+			return srv, nil
 		}
 	}
 
-	return false, nil
+	return nil, nil
 }
 
 // canonicalHost is the one spelling of a host: lowercase, no trailing

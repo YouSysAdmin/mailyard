@@ -114,3 +114,26 @@ func TestThePreviewComponentStripsOurTrackingMarkup(t *testing.T) {
 			"whoever sent the message, not by us")
 	}
 }
+
+// The visual builder renders stored markup on this origin, not in a
+// sandboxed frame. GrapesJS reads data-gjs-* attributes as component
+// settings after its own script filter has run, so one could name a
+// script component. They are dropped from every parsed document, and the
+// listener has to stand before the first parse.
+func TestTheBuilderDropsModelAttributes(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(consoleSrc(t), "views", "templates", "EmailBuilder.vue"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body := string(raw)
+	listener := strings.Index(body, "editor.on('parse:html:root', ({ root }) => dropModelAttributes(root))")
+	first := strings.Index(body, "editor.setComponents(")
+	if listener < 0 || first < 0 || listener > first {
+		t.Errorf("EmailBuilder.vue must drop data-gjs-* on parse:html:root before setComponents (at %d and %d)", listener, first)
+	}
+
+	if !strings.Contains(body, "name.startsWith('data-gjs-')") {
+		t.Error("EmailBuilder.vue no longer removes the data-gjs-* attributes")
+	}
+}

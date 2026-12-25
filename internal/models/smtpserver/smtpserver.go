@@ -147,6 +147,13 @@ type Server struct {
 	// display. Nil for an ordinary server, which has no heartbeat.
 	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
 
+	// PlatformSuspendedAt is when a platform administrator suspended
+	// this project's relay node, nil when none did. While it is set the
+	// store reads the row as disabled, whatever the project's own status
+	// under it says, so no reader has to ask twice. Never set on a pool
+	// server, whose status is the platform's already.
+	PlatformSuspendedAt *time.Time `json:"platform_suspended_at,omitempty"`
+
 	// Provider is how this row is reached: a dial, or a provider's own
 	// API. Empty means smtp.
 	//
@@ -168,6 +175,10 @@ type Server struct {
 	// column and no second path for secrets.
 	ProviderConfig map[string]string `json:"provider_config,omitempty"`
 }
+
+// PlatformSuspendedNote is the reason a node suspended by the platform
+// reads with, in place of the project's own.
+const PlatformSuspendedNote = "suspended by a platform administrator"
 
 // IsNode reports whether this row is a self-enrolled relay node.
 func (s *Server) IsNode() bool { return s.NodeID != "" }

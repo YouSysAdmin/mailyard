@@ -16,6 +16,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,7 +33,9 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/validation"
 	"github.com/yousysadmin/mailyard/internal/database"
 	"github.com/yousysadmin/mailyard/internal/domain"
+	amodel "github.com/yousysadmin/mailyard/internal/models/audit"
 	dmodel "github.com/yousysadmin/mailyard/internal/models/domain"
+	nmodel "github.com/yousysadmin/mailyard/internal/models/notification"
 )
 
 // Store persists claimed recipient domains. Project scoped: a method
@@ -91,9 +95,10 @@ func (s *Store) GetVerifiedByName(ctx context.Context, name string) (*dmodel.Dom
 // mail.
 //
 // Most specific wins. A verified domain holds its zone, so another
-// project can no longer claim a name inside it (ZoneTakenByAnother),
-// and two projects nested in one zone exist only where the rows
-// predate that rule - there the child keeps its own subtree.
+// project cannot verify a name inside it (ZoneHolders). Two projects
+// nested in one zone exist where the rows predate that rule, or where
+// the parent's ownership record is gone and somebody proved the child -
+// there the child keeps its own subtree.
 //
 // Matching is by whole LABELS, never by string suffix - see
 // dnsname.Covering, which a relay node uses for the same question.
@@ -180,28 +185,202 @@ func (s *Store) GetVerifiedCoveringFor(ctx context.Context, name, projID string)
 	return d, nil
 }
 
-// ZoneTakenByAnother reports whether another project verified name, a
-// domain above it or a domain below it. A verified domain holds its
-// whole zone: whoever controls example.com controls every name under
-// it, so nobody else may claim auth.example.com, and a project may not
-// verify example.com while another holds a name inside it. A subdomain
-// somebody else needs is verified by the owner and shared.
-func (s *Store) ZoneTakenByAnother(ctx context.Context, name, projID string) (bool, error) {
-	name = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
-	var taken bool
-	err := s.QueryRow(ctx, `
-        SELECT EXISTS (
-            SELECT 1 FROM domains
-            WHERE verified = TRUE AND project_id <> ?
-              AND (domain = ANY(?::text[]) OR domain LIKE ?)
-        )`, projID, dnsname.Covering(name), "%."+database.EscapeLike(name)).Scan(&taken)
+// ErrZoneTaken is a verification refused because another project holds
+// the name, a name above it or one below it.
+var ErrZoneTaken = errors.New("another project holds a domain in this zone")
+
+const zoneHolders = `
+        SELECT id, project_id, domain, verification_token, checked_at FROM domains
+        WHERE verified = TRUE AND project_id <> ?
+          AND (domain = ANY(?::text[]) OR domain LIKE ?)`
+
+// ZoneHolders lists the domains other projects verified at name, above
+// it and below it. A verified domain holds its whole zone: whoever
+// controls example.com controls every name under it, so nobody else may
+// verify auth.example.com, and a project may not verify example.com
+// while another holds a name inside it. A subdomain somebody else needs
+// is verified by the owner and shared.
+//
+// The hold is as good as its ownership record: VerifyOwned takes the
+// zone once DNS says that record is gone. Each row carries what that
+// check needs and nothing of its keys.
+func (s *Store) ZoneHolders(ctx context.Context, name, projID string) ([]*dmodel.Domain, error) {
+	name = normalizeName(name)
+	rows, err := s.Query(ctx, zoneHolders, projID, dnsname.Covering(name), "%."+database.EscapeLike(name))
+	if err != nil {
+		return nil, err
+	}
+
+	return scanHolders(rows)
+}
+
+func scanHolders(rows *sql.Rows) ([]*dmodel.Domain, error) {
+	defer func() { _ = rows.Close() }()
+	var out []*dmodel.Domain
+	for rows.Next() {
+		var d dmodel.Domain
+		if err := rows.Scan(&d.ID, &d.ProjectID, &d.Domain, &d.VerificationToken, &d.CheckedAt); err != nil {
+			return nil, err
+		}
+
+		out = append(out, &d)
+	}
+
+	return out, rows.Err()
+}
+
+// VerifyOwned stores d as verified, after its caller saw its ownership
+// record in DNS, and settles the zone in the same transaction. It
+// returns the domains taken from other projects.
+//
+// gone is the holders whose ownership record DNS says is not there any
+// more. A holder that is not on it, or that was checked again since, is
+// ErrZoneTaken and nothing changes. A row that is still verified is only
+// refreshing its records and has no holder to pass.
+//
+// A holder at name or below it loses the verification, every grant on
+// it and its signing keys: the row stays with its project as an
+// unverified claim, and a later verification starts from a fresh key and
+// no shares. A holder ABOVE name keeps its row, because a proof for
+// mail.example.com says nothing about example.com. The most specific row
+// wins, so the name itself is d's either way.
+//
+// The other projects' unverified claims of name and below are dropped:
+// the zone is d's now. sql.ErrNoRows means d was deleted meanwhile.
+func (s *Store) VerifyOwned(ctx context.Context, d *dmodel.Domain, gone []*dmodel.Domain) ([]*dmodel.Domain, error) {
+	name := normalizeName(d.Domain)
+	below := "%." + database.EscapeLike(name)
+	sealed, err := s.seal(d.DKIMPrivateKey)
+	if err != nil {
+		return nil, err
+	}
+
+	sealedNext, err := s.seal(d.DKIMNextPrivateKey)
+	if err != nil {
+		return nil, err
+	}
+
+	tx, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	defer func() {
+		if rerr := tx.Rollback(); rerr != nil && !errors.Is(rerr, sql.ErrTxDone) {
+			slog.Warn("domains: rollback failed", "err", rerr)
+		}
+	}()
+
+	// One verification at a time, or two projects taking a name and a
+	// name inside it would each miss the other's row.
+	if _, err := tx.ExecContext(ctx, s.Q(`SELECT pg_advisory_xact_lock(hashtext('domains.verify'))`)); err != nil {
+		return nil, err
+	}
+
+	var held bool
+	if err := tx.QueryRowContext(ctx, s.Q(`
+        SELECT verified FROM domains WHERE project_id = ? AND id = ? FOR UPDATE`),
+		d.ProjectID, d.ID).Scan(&held); err != nil {
+		return nil, err
+	}
+
+	var taken []*dmodel.Domain
+	if !held {
+		if taken, err = s.takeZone(ctx, tx, name, d.ProjectID, gone); err != nil {
+			return nil, err
+		}
+
+		takenIDs := make([]string, len(taken))
+		for i, t := range taken {
+			takenIDs[i] = t.ID
+		}
+
+		if _, err := tx.ExecContext(ctx, s.Q(`
+            DELETE FROM domains
+            WHERE verified = FALSE AND project_id <> ?
+              AND (domain = ? OR domain LIKE ?) AND id <> ALL(?::uuid[])`),
+			d.ProjectID, name, below, takenIDs); err != nil {
+			return nil, err
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, s.Q(`
+        UPDATE domains SET
+            verified = TRUE, verified_at = ?, checked_at = ?,
+            dkim_selector = ?, dkim_private_key = ?, dkim_public_key = ?,
+            dkim_next_selector = ?, dkim_next_private_key = ?, dkim_next_public_key = ?,
+            spf_verified = ?, dkim_verified = ?, dmarc_verified = ?
+        WHERE project_id = ? AND id = ?`),
+		database.NullTime(d.VerifiedAt), database.NullTime(d.CheckedAt),
+		d.DKIMSelector, sealed, d.DKIMPublicKey,
+		d.DKIMNextSelector, sealedNext, d.DKIMNextPublicKey,
+		d.SPFVerified, d.DKIMVerified, d.DMARCVerified,
+		d.ProjectID, d.ID); err != nil {
+		return nil, err
+	}
+
+	return taken, tx.Commit()
+}
+
+// takeZone un-verifies the holders at name and below it, once every
+// holder in the zone is one the caller found gone.
+func (s *Store) takeZone(ctx context.Context, tx *sql.Tx, name, projID string, gone []*dmodel.Domain) ([]*dmodel.Domain, error) {
+	rows, err := tx.QueryContext(ctx, s.Q(zoneHolders+` FOR UPDATE`),
+		projID, dnsname.Covering(name), "%."+database.EscapeLike(name))
+	if err != nil {
+		return nil, err
+	}
+
+	holders, err := scanHolders(rows)
+	if err != nil {
+		return nil, err
+	}
+
+	var taken []*dmodel.Domain
+	takenIDs := []string{}
+	for _, h := range holders {
+		if !slices.ContainsFunc(gone, func(g *dmodel.Domain) bool { return g.ID == h.ID && sameTime(g.CheckedAt, h.CheckedAt) }) {
+			return nil, ErrZoneTaken
+		}
+
+		if h.Domain == name || strings.HasSuffix(h.Domain, "."+name) {
+			taken = append(taken, h)
+			takenIDs = append(takenIDs, h.ID)
+		}
+	}
+
+	if len(taken) == 0 {
+		return nil, nil
+	}
+
+	if _, err := tx.ExecContext(ctx, s.Q(`
+        DELETE FROM domain_grants g USING domains d
+        WHERE d.id = g.domain_id AND d.project_id <> ? AND d.id = ANY(?::uuid[])`), projID, takenIDs); err != nil {
+		return nil, err
+	}
+
+	_, err = tx.ExecContext(ctx, s.Q(`
+        UPDATE domains SET
+            verified = FALSE, checked_at = now(),
+            dkim_selector = '', dkim_private_key = '', dkim_public_key = '',
+            dkim_next_selector = '', dkim_next_private_key = '', dkim_next_public_key = '',
+            spf_verified = FALSE, dkim_verified = FALSE, dmarc_verified = FALSE
+        WHERE project_id <> ? AND id = ANY(?::uuid[])`), projID, takenIDs)
 
 	return taken, err
 }
 
-// zoneTaken is the refusal for a name inside, or above, a zone another
-// project verified. One wording for both directions.
-const zoneTaken = "another project verified a domain in this zone - ask its owner to verify the name and share it with this project"
+func sameTime(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+
+	return a.Equal(*b)
+}
+
+// zoneTaken is the refusal to verify a name inside, or above, a zone
+// another project holds. One wording for both directions.
+const zoneTaken = "another project verified a domain in this zone. To take it over, publish the ownership record of this domain and remove the one the other project published, then verify again. Otherwise ask its owner to share the domain with this project"
 
 // Grant offers a domain to another project, pending until that
 // project accepts. A repeat is a no-op, so the caller does not have to
@@ -417,7 +596,7 @@ func (s *Store) VerifiedNamesIn(ctx context.Context, projID string) ([]string, e
 
 // GetByNameIn finds projID's own claim of a name, verified or not.
 // Another project's unverified claim of the same name is not an
-// obstacle - see DropStaleClaims.
+// obstacle - see VerifyOwned.
 func (s *Store) GetByNameIn(ctx context.Context, projID, name string) (*dmodel.Domain, error) {
 	row := s.QueryRow(ctx, domainSelect+` WHERE project_id = ? AND domain = ?`, projID, normalizeName(name))
 	d, err := s.scanDomain(row)
@@ -426,22 +605,6 @@ func (s *Store) GetByNameIn(ctx context.Context, projID, name string) (*dmodel.D
 	}
 
 	return d, err
-}
-
-// DropStaleClaims removes other projects' UNVERIFIED claims of name and
-// of every name below it, called once projID verified name. The zone is
-// projID's now, so none of them could ever verify.
-func (s *Store) DropStaleClaims(ctx context.Context, name, projID string) (int64, error) {
-	name = normalizeName(name)
-	res, err := s.Exec(ctx, `
-        DELETE FROM domains
-        WHERE verified = FALSE AND project_id <> ?
-          AND (domain = ? OR domain LIKE ?)`, projID, name, "%."+database.EscapeLike(name))
-	if err != nil {
-		return 0, err
-	}
-
-	return res.RowsAffected()
 }
 
 // normalizeName is the stored spelling of a domain: trimmed, lowercase,
@@ -472,7 +635,9 @@ func (s *Store) List(ctx context.Context, projID string) ([]*dmodel.Domain, erro
 }
 
 // Put inserts the domain, or updates the row when its id already
-// exists.
+// exists. An update can end a verification and never give one, that is
+// VerifyOwned: a key rotation that read the row before another project
+// took the zone would otherwise write the old state back.
 func (s *Store) Put(ctx context.Context, d *dmodel.Domain) error {
 	if d.CreatedAt.IsZero() {
 		d.CreatedAt = time.Now().UTC()
@@ -500,7 +665,7 @@ func (s *Store) Put(ctx context.Context, d *dmodel.Domain) error {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             domain                = excluded.domain,
-            verified              = excluded.verified,
+            verified              = domains.verified AND excluded.verified,
             verified_at           = excluded.verified_at,
             dkim_selector         = excluded.dkim_selector,
             dkim_private_key      = excluded.dkim_private_key,
@@ -550,17 +715,6 @@ func (s *Store) unseal(name, sealed string) (string, error) {
 	}
 
 	return plain, nil
-}
-
-// SetVerified flips the verification flag and stamps when. The only
-// writer of that pair, so a domain cannot be marked verified by an
-// ordinary Put.
-func (s *Store) SetVerified(ctx context.Context, projID, id string, verified bool, at time.Time) error {
-	_, err := s.Exec(ctx, `
-        UPDATE domains SET verified = ?, verified_at = ?
-        WHERE project_id = ? AND id = ?`, verified, at, projID, id)
-
-	return err
 }
 
 // Delete removes one domain from projID.
@@ -701,8 +855,9 @@ func (h *Handler) Create(c fiber.Ctx) error {
 	defer release()
 
 	// A claim is per project until it verifies, so only this project's
-	// own row is a duplicate. A name another project VERIFIED is refused
-	// by the zone check below.
+	// own row is a duplicate. A name inside a zone another project holds
+	// is claimed like any other: the token is what a new owner of the
+	// domain needs to prove it, and verify decides about the zone.
 	existing, err := h.Runtime.Store.Domain.GetByNameIn(c.Context(), rc.Project.ID, in.Domain)
 	if err != nil {
 		return response.Internal(c, err)
@@ -710,15 +865,6 @@ func (h *Handler) Create(c fiber.Ctx) error {
 
 	if existing != nil {
 		return response.Conflict(c, "this project already claimed this domain")
-	}
-
-	taken, err := h.Runtime.Store.Domain.ZoneTakenByAnother(c.Context(), in.Domain, rc.Project.ID)
-	if err != nil {
-		return response.Internal(c, err)
-	}
-
-	if taken {
-		return response.Conflict(c, zoneTaken)
 	}
 
 	token := make([]byte, 16)
@@ -741,7 +887,8 @@ func (h *Handler) Create(c fiber.Ctx) error {
 }
 
 // Verify runs the live DNS TXT check and stores the outcome. Safe to
-// call repeatedly - a lost record un-verifies the domain again.
+// call repeatedly - a lost record un-verifies the domain again. It is
+// also where a zone changes hands, see VerifyOwned.
 func (h *Handler) Verify(c fiber.Ctx) error {
 	rc := domain.GetRequestContext(c)
 	d, err := h.Runtime.Store.Domain.Get(c.Context(), rc.Project.ID, c.Params("id"))
@@ -753,17 +900,13 @@ func (h *Handler) Verify(c fiber.Ctx) error {
 		return response.NotFound(c, "domain not found")
 	}
 
-	// Checked again on the way to verified, because the zone can be
-	// taken between the claim and this call. A domain that is already
-	// verified is only re-checking its records and is left alone.
+	// A domain that is already verified is only re-checking its records,
+	// so nobody else's claim to the zone is asked about.
+	var holders []*dmodel.Domain
 	if !d.Verified {
-		taken, err := h.Runtime.Store.Domain.ZoneTakenByAnother(c.Context(), d.Domain, rc.Project.ID)
+		holders, err = h.Runtime.Store.Domain.ZoneHolders(c.Context(), d.Domain, rc.Project.ID)
 		if err != nil {
 			return response.Internal(c, err)
-		}
-
-		if taken {
-			return response.Conflict(c, zoneTaken)
 		}
 	}
 
@@ -778,10 +921,26 @@ func (h *Handler) Verify(c fiber.Ctx) error {
 	// and its queued mail failed for good.
 	res, err := CheckAll(ctx, h.lookup(), d)
 	if err != nil {
-		slog.Warn("domains: verify got no answer from dns",
-			"domain", d.Domain, "project_id", d.ProjectID, "err", err)
+		return noAnswer(c, d, err)
+	}
 
-		return response.Unavailable(c, "DNS did not answer for this domain, so nothing was changed. Try again in a few minutes")
+	// The zone goes to a project that proves it, and only from holders
+	// whose own proof is gone. A claim that proves nothing takes nothing,
+	// or any project could stop the mail of an owner who took the record
+	// down.
+	if len(holders) > 0 && !res.Ownership {
+		return response.Conflict(c, zoneTaken)
+	}
+
+	for _, holder := range holders {
+		stands, err := CheckOwnership(ctx, h.lookup(), holder)
+		if err != nil {
+			return noAnswer(c, d, err)
+		}
+
+		if stands {
+			return response.Conflict(c, zoneTaken)
+		}
 	}
 
 	now := time.Now().UTC()
@@ -807,7 +966,6 @@ func (h *Handler) Verify(c fiber.Ctx) error {
 		res.DKIM = false
 	}
 
-	wasVerified := d.Verified
 	d.Verified = res.Ownership
 	if res.Ownership {
 		d.VerifiedAt = &now
@@ -819,23 +977,28 @@ func (h *Handler) Verify(c fiber.Ctx) error {
 	d.DMARCVerified = res.DMARC
 	d.CheckedAt = &now
 
-	// The partial unique index on verified names refuses a second
-	// project verifying the same name at the same moment, which answers
-	// 409 through response.Internal.
-	if err := h.Runtime.Store.Domain.Put(c.Context(), d); err != nil {
-		return response.Internal(c, err)
-	}
-
-	if d.Verified && !wasVerified {
-		dropped, err := h.Runtime.Store.Domain.DropStaleClaims(c.Context(), d.Domain, d.ProjectID)
-		if err != nil {
+	if !d.Verified {
+		if err := h.Runtime.Store.Domain.Put(c.Context(), d); err != nil {
 			return response.Internal(c, err)
 		}
 
-		if dropped > 0 {
-			slog.Info("domains: stale claims of other projects dropped",
-				"domain", d.Domain, "project_id", d.ProjectID, "dropped", dropped)
-		}
+		return response.Success(c, h.domainPayload(d))
+	}
+
+	taken, err := h.Runtime.Store.Domain.VerifyOwned(c.Context(), d, holders)
+	switch {
+	case errors.Is(err, ErrZoneTaken):
+		return response.Conflict(c, zoneTaken)
+	case errors.Is(err, sql.ErrNoRows):
+		return response.NotFound(c, "domain not found")
+	case err != nil:
+		return response.Internal(c, err)
+	}
+
+	for _, t := range taken {
+		slog.Warn("domains: verification moved to the project that proved the zone",
+			"domain", t.Domain, "from_project_id", t.ProjectID, "to_project_id", d.ProjectID, "proved", d.Domain)
+		h.tellLoser(c.Context(), t)
 	}
 
 	if minted {
@@ -849,6 +1012,39 @@ func (h *Handler) Verify(c fiber.Ctx) error {
 	}
 
 	return response.Success(c, h.domainPayload(d))
+}
+
+// tellLoser records in the losing project that a domain left it, which
+// also mails its owners, and raises it in its console. Neither says who
+// took the domain: that is another project's business.
+func (h *Handler) tellLoser(ctx context.Context, lost *dmodel.Domain) {
+	h.Runtime.Audit.Record(&amodel.Event{
+		Category:  amodel.CategoryProject,
+		Type:      amodel.TypeDomainLost,
+		ProjectID: lost.ProjectID,
+		Detail:    lost.Domain + " - its ownership record was gone and another project proved the zone",
+	})
+
+	// Console only, since the audit event is what mails. The name stays
+	// out of it: reading a domain takes domains:read, and a notification
+	// takes only notifications:read.
+	h.Runtime.Notify.RaiseInConsole(ctx, &nmodel.Notification{
+		ProjectID: lost.ProjectID,
+		Type:      nmodel.TypeDomainLost,
+		Severity:  nmodel.SeverityError,
+		Title:     "Another project took over a sending domain",
+		Body:      "Its ownership record was gone from DNS. Open Domains to see which one is no longer verified.",
+		Link:      "/domains",
+		DedupeKey: "domain_lost:" + lost.ID + ":" + strconv.FormatInt(time.Now().Unix(), 10),
+	})
+}
+
+// noAnswer refuses a verification DNS did not answer for.
+func noAnswer(c fiber.Ctx, d *dmodel.Domain, err error) error {
+	slog.Warn("domains: verify got no answer from dns",
+		"domain", d.Domain, "project_id", d.ProjectID, "err", err)
+
+	return response.Unavailable(c, "DNS did not answer for this domain, so nothing was changed. Try again in a few minutes")
 }
 
 // cutOver makes the pending key the signing key once its record is

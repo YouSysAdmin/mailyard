@@ -59,16 +59,21 @@ func TestExportWalksEverySuppression(t *testing.T) {
 	}
 
 	st := &store.Store{Suppression: fake}
-	rows, cut, err := allSuppressions(t.Context(), st, "proj")
+	rows := 0
+	cut, err := suppressions(st, "proj")(t.Context(), func(any) bool {
+		rows++
+
+		return true
+	})
 	if err != nil {
-		t.Fatalf("allSuppressions: %v", err)
+		t.Fatalf("suppressions: %v", err)
 	}
 
 	if cut {
 		t.Fatal("truncated below the export cap")
 	}
 
-	if len(rows) != total {
-		t.Fatalf("exported %d of %d suppressions", len(rows), total)
+	if rows != total {
+		t.Fatalf("exported %d of %d suppressions", rows, total)
 	}
 }

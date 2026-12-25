@@ -28,6 +28,7 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/smtpclient"
 	"github.com/yousysadmin/mailyard/internal/core/store"
 	coretracking "github.com/yousysadmin/mailyard/internal/core/tracking"
+	"github.com/yousysadmin/mailyard/internal/domain/subscriberlist"
 	emailmodel "github.com/yousysadmin/mailyard/internal/models/email"
 	smodel "github.com/yousysadmin/mailyard/internal/models/sender"
 	whmodel "github.com/yousysadmin/mailyard/internal/models/webhook"
@@ -315,6 +316,10 @@ type SendRequest struct {
 	// id and rejects one that does not exist.
 	Route Route
 
+	// CampaignID names the campaign the message belongs to. Set only by
+	// the campaign runner.
+	CampaignID string
+
 	// System marks the platform's own mail leaving through this
 	// project: the project lends its servers, relay nodes and DKIM,
 	// and nothing else. No quota, no suppressions, no tracking, no
@@ -436,6 +441,11 @@ func (s *Service) Validate(ctx context.Context, projID string, req *SendRequest)
 	return nil
 }
 
+// maxScheduleAhead is the furthest send_at. A waiting message keeps the
+// daily partition it was accepted into, whatever the retention window,
+// and every queue claim locks every partition there is.
+const maxScheduleAhead = 90 * 24 * time.Hour
+
 // ValidateShape is the half of Validate that needs no store: is this a
 // message the builder may be handed. Line breaks in anything that
 // becomes a header, address syntax, the recipient ceiling, a subject
@@ -520,6 +530,11 @@ func (s *Service) ValidateShape(req *SendRequest) error {
 
 	if req.SendAt != nil && req.SendAt.Before(time.Now().UTC().Add(-time.Minute)) {
 		return reqErrf("send_at is in the past")
+	}
+
+	if req.SendAt != nil && req.SendAt.After(time.Now().UTC().Add(maxScheduleAhead)) {
+		return reqErrf("send_at is too far ahead, a message can be scheduled at most %d days ahead",
+			int(maxScheduleAhead/(24*time.Hour)))
 	}
 
 	return normalizeUnsubscribeLinks(req)
@@ -711,6 +726,7 @@ func (s *Service) Send(ctx context.Context, projID, createdBy, apiKeyID string, 
 		Tracked:               req.Tracked,
 		Signing:               signingFor(reg, req.DisableSigning),
 		System:                req.System,
+		CampaignID:            req.CampaignID,
 		Status:                emailmodel.StatusQueued,
 		MaxAttempts:           s.MaxAttempts,
 		NextAttemptAt:         &now,
@@ -837,9 +853,10 @@ func (s *Service) put(ctx context.Context, e *emailmodel.Email, vol quota.Volume
 
 // Retry re-queues a failed email with a fresh attempt budget.
 //
-// Two refusals besides the status. A message past a content retention
+// Three refusals besides the status. A message past a content retention
 // window may have lost its body or attachments, and sending what is
-// left would deliver an empty or incomplete message. And recipients
+// left would deliver an empty or incomplete message. Campaign mail asks
+// for the recipient's consent again, see campaignRefusal. And recipients
 // suppressed since the failure are dropped, the way a new send drops
 // them, so a hard bounce is not sent the same message again.
 func (s *Service) Retry(ctx context.Context, projID, id string) (*emailmodel.Email, error) {
@@ -861,6 +878,15 @@ func (s *Service) Retry(ctx context.Context, projID, id string) (*emailmodel.Ema
 			"so it cannot be retried. Send it again as a new message")
 	}
 
+	campaign, refused, err := s.campaignRefusal(ctx, projID, e)
+	if err != nil {
+		return nil, err
+	}
+
+	if refused != "" {
+		return nil, conflictf("%s", refused)
+	}
+
 	recipients := e.Recipients
 	if !e.System {
 		recipients, _, err = s.Store.Suppression.FilterSuppressedForList(ctx, projID, e.UnsubscribeListID, e.Recipients)
@@ -873,7 +899,12 @@ func (s *Service) Retry(ctx context.Context, projID, id string) (*emailmodel.Ema
 		}
 	}
 
-	ok, err := s.Store.Email.Reset(ctx, projID, id, recipients)
+	reset := s.Store.Email.Reset
+	if campaign {
+		reset = s.Store.Email.ResetCampaign
+	}
+
+	ok, err := reset(ctx, projID, id, recipients)
 	if err != nil {
 		return nil, err
 	}
@@ -885,6 +916,48 @@ func (s *Service) Retry(ctx context.Context, projID, id string) (*emailmodel.Ema
 	s.Wake()
 
 	return s.Store.Email.Get(ctx, projID, id)
+}
+
+// campaignRefusal reports whether the email is campaign mail, and why it
+// may not be sent again when it may not. An opt-out from a campaign is
+// not a suppression, so the runner's own rule is asked. The mark on the
+// row is what is left once the campaign is deleted, and then nobody can
+// say whether the recipient still agrees.
+func (s *Service) campaignRefusal(ctx context.Context, projID string, e *emailmodel.Email) (campaign bool, refused string, err error) {
+	if e.System {
+		return false, "", nil
+	}
+
+	const gone = "the campaign this email belongs to was deleted, so it cannot be retried"
+
+	m, err := s.Store.Campaign.GetMessageByEmail(ctx, e.ID)
+	if err != nil {
+		return false, "", err
+	}
+
+	if m == nil {
+		if e.CampaignID != "" {
+			return true, gone, nil
+		}
+
+		return false, "", nil
+	}
+
+	cam, err := s.Store.Campaign.Get(ctx, projID, m.CampaignID)
+	if err != nil {
+		return true, "", err
+	}
+
+	if cam == nil {
+		return true, gone, nil
+	}
+
+	_, reason, err := subscriberlist.Consent(ctx, s.Store, projID, cam.ListID, m.SubscriberID)
+	if err != nil || reason == "" {
+		return true, "", err
+	}
+
+	return true, "the recipient of this campaign email may no longer be mailed: " + reason, nil
 }
 
 // contentRetired reports whether a retention sweep may have cleared the

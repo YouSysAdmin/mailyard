@@ -3,11 +3,13 @@
 package template
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/yousysadmin/mailyard/internal/core/ids"
 
+	"github.com/yousysadmin/mailyard/internal/core/quota"
 	"github.com/yousysadmin/mailyard/internal/core/response"
 	"github.com/yousysadmin/mailyard/internal/core/validation"
 	"github.com/yousysadmin/mailyard/internal/domain"
@@ -122,6 +124,7 @@ func (h *Handler) Import(c fiber.Ctx) error {
 		t.DefaultLanguage = "en"
 	}
 
+	sheets := 0
 	drafts := make([]*tmodel.Draft, 0, len(doc.Versions))
 	for _, tv := range doc.Versions {
 		d := &tmodel.Draft{
@@ -129,6 +132,7 @@ func (h *Handler) Import(c fiber.Ctx) error {
 			Active:  tv.Active,
 		}
 		if tv.Stylesheet != nil {
+			sheets++
 			d.Stylesheet = &sheetmodel.Stylesheet{
 				ID:        ids.New(),
 				ProjectID: rc.Project.ID,
@@ -148,6 +152,19 @@ func (h *Handler) Import(c fiber.Ctx) error {
 		}
 
 		drafts = append(drafts, d)
+	}
+
+	if sheets > 0 {
+		release, err := quota.HoldStylesheets(c.Context(), h.Runtime.Store, rc.Project.ID, int64(sheets))
+		if err != nil {
+			if qe, ok := errors.AsType[*quota.Error](err); ok {
+				return response.TooManyRequests(c, qe.Error())
+			}
+
+			return response.Internal(c, err)
+		}
+
+		defer release()
 	}
 
 	if err := h.Runtime.Store.Template.Create(c.Context(), t, drafts); err != nil {

@@ -138,6 +138,15 @@ type RelayNodeInboundConfig struct {
 	// listener on a node whose rate is set by strangers.
 	RatePerMinute int `mapstructure:"rate_per_minute"`
 
+	// MaxQueuedBytes and MaxQueuedMessages cap the received mail waiting
+	// to be forwarded, and MinFreeBytes is the disk space it must leave
+	// free. The outbound queue shares that disk, so without these a
+	// stranger could stop delivery by filling it. Past any of them new
+	// mail is answered 452 until forwarding makes room. 0 turns one off.
+	MaxQueuedBytes    int64 `mapstructure:"max_queued_bytes"`
+	MaxQueuedMessages int   `mapstructure:"max_queued_messages"`
+	MinFreeBytes      int64 `mapstructure:"min_free_bytes"`
+
 	// ProxyProtocol reads the real client address from a balancer in
 	// front of this port. The node ASSERTS client_ip to the platform
 	// and SPF is computed from it, so without this a node behind a
@@ -219,6 +228,16 @@ func (c *Config) ValidateNode() error {
 
 		if in.MaxMessageSize <= 0 {
 			return fmt.Errorf("relay_node.inbound.max_message_size must be positive")
+		}
+
+		if in.MaxQueuedBytes < 0 || in.MaxQueuedMessages < 0 || in.MinFreeBytes < 0 {
+			return fmt.Errorf("relay_node.inbound.max_queued_bytes, max_queued_messages and min_free_bytes must not be negative (0 turns one off)")
+		}
+
+		// Below one message, a message of the allowed size is deferred
+		// for ever and the sender never learns why.
+		if in.MaxQueuedBytes > 0 && in.MaxQueuedBytes < in.MaxMessageSize {
+			return fmt.Errorf("relay_node.inbound.max_queued_bytes must be at least relay_node.inbound.max_message_size")
 		}
 
 		// One half of a pair is a pair nobody can build, and the

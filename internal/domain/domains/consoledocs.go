@@ -25,7 +25,7 @@ func ConsoleDocs() []apidoc.Route {
 			Method:      "POST",
 			Path:        "/domains/",
 			Summary:     "Create",
-			Description: "Needs the `domains:write` permission.",
+			Description: "Needs the `domains:write` permission. Claims a name and answers the records to publish. A claim holds nothing until it verifies, so a name another project verified can be claimed too, and verify decides who has it. `409` when this project already claimed the name.",
 			Request:     createInput{},
 			// Created, not OK: the handler answers 201.
 			Responses: []apidoc.Response{apidoc.Created("The result.", DetailResponse{})},
@@ -50,7 +50,7 @@ func ConsoleDocs() []apidoc.Route {
 			Method:      "POST",
 			Path:        "/domains/:id/verify",
 			Summary:     "Verify",
-			Description: "Needs the `domains:write` permission. Re-checks every DNS record, and completes a pending DKIM rotation once the new record is published.",
+			Description: "Needs the `domains:write` permission. Re-checks every DNS record, and completes a pending DKIM rotation once the new record is published. When another project holds a domain in the same zone, this project takes the zone over if its own ownership record is published and DNS answers that the record of every such domain is gone, and gets `409` otherwise. `503` when DNS does not answer, and nothing changes.",
 			PathParams:  []apidoc.Param{{Name: "id"}},
 			Responses:   []apidoc.Response{apidoc.OK("The result.", DetailResponse{})},
 		},

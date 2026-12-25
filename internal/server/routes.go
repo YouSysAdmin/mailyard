@@ -163,7 +163,7 @@ func registerRoutes(app *fiber.App, rt *env.Runtime, healthOnly bool) {
 	// be hammered for slow brute-force - bcrypt cost-12 already makes
 	// it slow, this caps the absolute throughput.
 	ah := &auth.Handler{Runtime: rt}
-	loginLimiter := perMinute(rt, rt.Config.RateLimit.LoginPerMinute, nil)
+	loginLimiter := loginPerMinute(rt)
 	appAPI.Post("/auth/login", loginLimiter, requireJSONBody, ah.Login)
 	appAPI.Post("/auth/logout", ah.Logout)
 	// Forgot-password. Open by definition (the caller has no session).
@@ -171,18 +171,18 @@ func registerRoutes(app *fiber.App, rt *env.Runtime, healthOnly bool) {
 	// sharing one: draining the reset budget must not lock a user out
 	// of signing in, and vice versa. Mail flooding is capped
 	// separately per account inside the handler.
-	appAPI.Post("/auth/password-reset/request", perMinute(rt, rt.Config.RateLimit.LoginPerMinute, nil), requireJSONBody, ah.PasswordResetRequest)
+	appAPI.Post("/auth/password-reset/request", loginPerMinute(rt), requireJSONBody, ah.PasswordResetRequest)
 	// Confirming a reset, registering and confirming an address write
 	// account rows, so they are parked with the rest of the writes.
 	// Signing in is not, since that is how an administrator reaches the
 	// switch.
-	appAPI.Post("/auth/password-reset/confirm", perMinute(rt, rt.Config.RateLimit.LoginPerMinute, nil), maintenanceMode(rt), requireJSONBody, ah.PasswordResetConfirm)
+	appAPI.Post("/auth/password-reset/confirm", loginPerMinute(rt), maintenanceMode(rt), requireJSONBody, ah.PasswordResetConfirm)
 	// Self-signup. Registered only when the operator opted in, so on
 	// the default config the route does not exist at all. Login-tier
 	// rate limit: the endpoint answers whether an address has an
 	// account, and the limiter is what keeps that oracle slow.
 	if rt.Config.Auth.RegistrationEnabled && rt.Config.Auth.Local.Enabled && !rt.Config.Auth.Disabled {
-		appAPI.Post("/auth/register", perMinute(rt, rt.Config.RateLimit.LoginPerMinute, nil), maintenanceMode(rt), requireJSONBody, ah.Register)
+		appAPI.Post("/auth/register", loginPerMinute(rt), maintenanceMode(rt), requireJSONBody, ah.Register)
 	}
 
 	// Signup verification. Registered even when signup itself has been
@@ -190,8 +190,8 @@ func registerRoutes(app *fiber.App, rt *env.Runtime, healthOnly bool) {
 	// be able to confirm its link. Both handlers self-check the
 	// feature state and answer uniformly, the limiter keeps the
 	// resend oracle slow.
-	appAPI.Post("/auth/verify-email", perMinute(rt, rt.Config.RateLimit.LoginPerMinute, nil), maintenanceMode(rt), requireJSONBody, ah.VerifyEmailConfirm)
-	appAPI.Post("/auth/verify-email/resend", perMinute(rt, rt.Config.RateLimit.LoginPerMinute, nil), requireJSONBody, ah.VerifyEmailResend)
+	appAPI.Post("/auth/verify-email", loginPerMinute(rt), maintenanceMode(rt), requireJSONBody, ah.VerifyEmailConfirm)
+	appAPI.Post("/auth/verify-email/resend", loginPerMinute(rt), requireJSONBody, ah.VerifyEmailResend)
 	appAPI.Get("/auth/me", requireAuth(rt), ah.Me)
 	// Changing your own password. Rate limited as well as gated by the
 	// session, since it takes the current password and so is a place to
@@ -209,7 +209,7 @@ func registerRoutes(app *fiber.App, rt *env.Runtime, healthOnly bool) {
 	// The open ceremonies below stay open: signing in is how an
 	// administrator reaches the switch to turn maintenance back off.
 	appAPI.Post("/auth/password", requireAuth(rt), maintenanceMode(rt),
-		perMinute(rt, rt.Config.RateLimit.LoginPerMinute, nil), ah.ChangePassword)
+		loginPerMinute(rt), ah.ChangePassword)
 	// Session management: the caller's own sign-ins. Scoped by user
 	// inside the handlers, so no extra role gate.
 	appAPI.Get("/auth/sessions", requireAuth(rt), ah.ListSessions)
@@ -227,7 +227,7 @@ func registerRoutes(app *fiber.App, rt *env.Runtime, healthOnly bool) {
 	appAPI.Post("/auth/passkey/login/finish", loginLimiter, requireJSONBody, ah.PasskeyLoginFinish)
 	// The routes that confirm the caller's password share one budget,
 	// so a stolen session cannot spread its guesses across them.
-	reauthLimiter := perMinute(rt, rt.Config.RateLimit.LoginPerMinute, nil)
+	reauthLimiter := loginPerMinute(rt)
 	appAPI.Get("/auth/passkeys", requireAuth(rt), ah.PasskeyList)
 	appAPI.Post("/auth/passkeys/register/begin", requireAuth(rt), maintenanceMode(rt), reauthLimiter, ah.PasskeyRegisterBegin)
 	appAPI.Post("/auth/passkeys/register/finish", requireAuth(rt), maintenanceMode(rt), ah.PasskeyRegisterFinish)
@@ -417,6 +417,8 @@ func registerRoutes(app *fiber.App, rt *env.Runtime, healthOnly bool) {
 	users.Get("/:id/projects", uh.Projects)
 	users.Delete("/:id/2fa", uh.ResetTOTP)
 	users.Delete("/:id/passkeys", uh.ResetPasskeys)
+	users.Get("/:id/identities", uh.Identities)
+	users.Delete("/:id/identities/:providerId", uh.UnlinkIdentity)
 	users.Post("/:id/revoke-sessions", uh.RevokeSessions)
 
 	// Projects (tenancy) - session gate only. These routes address
@@ -535,6 +537,7 @@ func registerRoutes(app *fiber.App, rt *env.Runtime, healthOnly bool) {
 		nodes.Get("/", rnAdmin.List)
 		nodes.Post("/:id/approve", rnAdmin.Approve)
 		nodes.Post("/:id/suspend", rnAdmin.Suspend)
+		nodes.Post("/:id/lift-suspension", rnAdmin.LiftSuspension)
 		// The whole fleet's identity, at once. Before /:id, or Fiber
 		// reads "authority" as a node id and answers 404 - a
 		// destructive endpoint reporting nothing done.
@@ -668,10 +671,11 @@ func registerRoutes(app *fiber.App, rt *env.Runtime, healthOnly bool) {
 	emails.Post("/:id/cancel", permWrite, eh.Cancel)
 
 	// Send-test lives on the templates surface but is a send, so the
-	// email handler owns it. It calls the service directly, past both
+	// email handler owns it, and it asks for emails:write as every other
+	// real send does. It calls the service directly, past both
 	// sandbox apply points, and confineSandboxCredential is what keeps
 	// a sandbox key off it.
-	tpl.Post("/:id/send-test", permWrite, eh.SendTest)
+	tpl.Post("/:id/send-test", permWrite, permAlso(perm.ResourceEmails, perm.ActionWrite), eh.SendTest)
 
 	// API keys - the machine credential management surface. Creating
 	// or revoking a credential is project-admin tier. A sandbox
@@ -1318,6 +1322,15 @@ func perMinute(rt *env.Runtime, max int, keyFn func(fiber.Ctx) string) fiber.Han
 	}
 
 	return perMinuteBy(rt, keyFn, func(fiber.Ctx) int { return max })
+}
+
+// loginPerMinute is a bucket at the sign-in ceiling. An IPv6 caller is
+// judged by its /64, as the account lockout judges it, since every
+// address in one belongs to the same subscriber.
+func loginPerMinute(rt *env.Runtime) fiber.Handler {
+	return perMinute(rt, rt.Config.RateLimit.LoginPerMinute, func(c fiber.Ctx) string {
+		return clientip.Subscriber(clientip.From(c))
+	})
 }
 
 // perMinuteBy is perMinute with the ceiling decided per request. A

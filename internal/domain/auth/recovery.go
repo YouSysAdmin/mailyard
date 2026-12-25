@@ -174,7 +174,8 @@ func (h *Handler) consumeRecoveryCode(ctx context.Context, userID, code string) 
 // either lost their phone or somebody holds a copy of the codes.
 func (h *Handler) consumeSecondFactor(c fiber.Ctx, u *usermodel.User, code string) bool {
 	ctx := c.Context()
-	if h.factorLocked(ctx, u.ID) {
+	reserved, last := h.reserveFactor(ctx, u.ID)
+	if !reserved {
 		return false
 	}
 
@@ -198,7 +199,9 @@ func (h *Handler) consumeSecondFactor(c fiber.Ctx, u *usermodel.User, code strin
 		return true
 	}
 
-	h.recordFactorFailure(ctx, u.ID)
+	if last {
+		warnFactorLocked(u.ID)
+	}
 
 	return false
 }

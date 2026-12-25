@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -185,8 +186,18 @@ func (h *Handler) OAuthCallback(c fiber.Ctx) error {
 // and either redirects (the callback) or answers JSON (the second
 // factor step).
 func (h *Handler) finishOIDCSignIn(c fiber.Ctx, u *usermodel.User, providerID, providerSlug, invite string, redirect bool) error {
-	if err := h.startSession(c, u, providerID); err != nil {
+	opened, err := h.startSession(c, u, providerID)
+	if err != nil {
 		return response.Internal(c, err)
+	}
+
+	if !opened {
+		h.auditOIDCFailed(c, u.Email, credentialsChanged)
+		if !redirect {
+			return response.Unauthorized(c, "the sign-in expired, start again")
+		}
+
+		return redirectLogin(c, "sso_state_mismatch")
 	}
 
 	if err := h.Runtime.Store.User.TouchLastLogin(c.Context(), u.Email); err != nil {
@@ -373,8 +384,9 @@ func inviteToken(raw string) string {
 //
 // Lookup precedence: the (provider, subject) identity link, which is
 // the most stable key and survives an email change at the IdP -> the
-// email address, which links a pre-existing local account to this IdP
-// on first sign-in -> create, when the provider allows it.
+// email address, which links a pre-existing account to this IdP on first
+// sign-in, when its address is proven and no other subject of the IdP
+// holds it -> create, when the provider allows it.
 func (h *Handler) findOrCreateOAuthUser(c fiber.Ctx, prov *opmodel.Provider, claims *coreoidc.Claims) (*usermodel.User, error) {
 	ctx := c.Context()
 	email := strings.ToLower(strings.TrimSpace(claims.Email))
@@ -393,8 +405,14 @@ func (h *Handler) findOrCreateOAuthUser(c fiber.Ctx, prov *opmodel.Provider, cla
 		if u != nil {
 			// A disabled account is refused by the caller, and nothing
 			// is written for it on the way.
+			//
+			// A failure here does not fail the sign-in: the pair is
+			// bound already and only its details are stale.
 			if !u.Disabled {
-				h.linkIdentity(ctx, prov, u, claims)
+				if err := h.linkIdentity(ctx, prov, u, claims); err != nil {
+					slog.Warn("auth: oauth identity refresh failed",
+						"user_id", u.ID, "provider", prov.Slug, "err", err)
+				}
 			}
 
 			return u, nil
@@ -410,22 +428,42 @@ func (h *Handler) findOrCreateOAuthUser(c fiber.Ctx, prov *opmodel.Provider, cla
 		}
 
 		if existing != nil {
-			// An UNVERIFIED local account is not linked. The row was
-			// created by whoever typed the address at registration,
-			// with a password of their choosing: register
+			// An account whose address was never PROVEN is not linked.
+			// The row was created by whoever typed the address at
+			// registration, with a password of their choosing: register
 			// victim@corp.com first, wait for the victim to arrive
 			// through SSO, and that password opens their account. The
 			// IdP proved the person owns the MAILBOX, not that they
-			// created this ROW. Refused, and the person resets the
-			// password, which confirms the address and drops the
-			// squatter's password in one step - or an admin removes
-			// the row.
-			if !existing.EmailVerified {
-				return nil, fmt.Errorf("an unverified account already exists for the address, provider %s", prov.Slug)
+			// created this ROW. EmailVerified alone does not say so: an
+			// install that cannot send mail sets it at signup. Refused,
+			// and the person resets the password, which proves the
+			// address and drops the squatter's password in one step. A
+			// passkey or a second factor on the row survives that and
+			// keeps it unproven, and then an admin reclaims it.
+			if !existing.EmailVerified || !existing.EmailProven {
+				return nil, fmt.Errorf("an account with an unproven address already exists, provider %s", prov.Slug)
 			}
 
+			// An address can move to another person at the provider, and
+			// the subject is what tells them apart. An account bound to
+			// one subject is not opened by a second.
+			bound, err := h.Runtime.Store.OAuthIdentity.ListForUser(ctx, existing.ID)
+			if err != nil {
+				return nil, err
+			}
+
+			if slices.ContainsFunc(bound, func(id *opmodel.Identity) bool {
+				return id.ProviderID == prov.ID && id.Subject != claims.Subject
+			}) {
+				return nil, fmt.Errorf("the account for the address is linked to another identity at provider %s", prov.Slug)
+			}
+
+			// The failure is final: a unique violation here is a second
+			// subject that arrived at the same moment.
 			if !existing.Disabled {
-				h.linkIdentity(ctx, prov, existing, claims)
+				if err := h.linkIdentity(ctx, prov, existing, claims); err != nil {
+					return nil, fmt.Errorf("link identity: %w", err)
+				}
 			}
 
 			return existing, nil
@@ -453,32 +491,28 @@ func (h *Handler) findOrCreateOAuthUser(c fiber.Ctx, prov *opmodel.Provider, cla
 		AccountType:   usermodel.AccountOIDC,
 		CreatedAt:     time.Now().UTC(),
 		EmailVerified: true,
+		EmailProven:   true,
 	}
 	if _, err := h.Runtime.Store.User.PutFirst(ctx, fresh, false); err != nil {
 		return nil, err
 	}
 
-	h.linkIdentity(ctx, prov, fresh, claims)
+	if err := h.linkIdentity(ctx, prov, fresh, claims); err != nil {
+		return nil, fmt.Errorf("link identity: %w", err)
+	}
 
 	return fresh, nil
 }
 
-// linkIdentity records or refreshes the external identity. A failure
-// here does not fail the sign-in: the user is already authenticated
-// and the next attempt resolves by email again, so the cost is a
-// slower lookup rather than a lockout.
-func (h *Handler) linkIdentity(ctx context.Context, prov *opmodel.Provider, u *usermodel.User, claims *coreoidc.Claims) {
-	err := h.Runtime.Store.OAuthIdentity.Link(ctx, &opmodel.Identity{
+// linkIdentity records or refreshes the external identity.
+func (h *Handler) linkIdentity(ctx context.Context, prov *opmodel.Provider, u *usermodel.User, claims *coreoidc.Claims) error {
+	return h.Runtime.Store.OAuthIdentity.Link(ctx, &opmodel.Identity{
 		UserID:     u.ID,
 		ProviderID: prov.ID,
 		Subject:    claims.Subject,
 		Email:      claims.Email,
 		Name:       claims.Name,
 	})
-	if err != nil {
-		slog.Warn("auth: oauth identity link failed",
-			"user_id", u.ID, "provider", prov.Slug, "err", err)
-	}
 }
 
 // auditOIDCFailed records a sign-in attempt that broke down before an

@@ -151,6 +151,10 @@ class API:
         "Approve"
         return self._t.request("POST", f"/admin/relay-nodes/{_esc(id)}/approve", body=None, query=query)
 
+    def lift_suspension_admin_relay_node(self, id, **query: Any) -> Any:
+        "Lift a platform suspension"
+        return self._t.request("POST", f"/admin/relay-nodes/{_esc(id)}/lift-suspension", body=None, query=query)
+
     def suspend_admin_relay_node(self, id, **query: Any) -> Any:
         "Suspend"
         return self._t.request("POST", f"/admin/relay-nodes/{_esc(id)}/suspend", body=None, query=query)
@@ -222,6 +226,14 @@ class API:
     def delete_admin_user2fa(self, id, **query: Any) -> Any:
         "Reset t o t p"
         return self._t.request("DELETE", f"/admin/users/{_esc(id)}/2fa", body=None, query=query)
+
+    def list_admin_user_identities(self, id, **query: Any) -> Any:
+        "Identities"
+        return self._t.request("GET", f"/admin/users/{_esc(id)}/identities", body=None, query=query)
+
+    def delete_admin_user_identity(self, id, provider_id, **query: Any) -> Any:
+        "Unlink identity"
+        return self._t.request("DELETE", f"/admin/users/{_esc(id)}/identities/{_esc(provider_id)}", body=None, query=query)
 
     def delete_admin_user_passkey(self, id, **query: Any) -> Any:
         "Reset passkeys"

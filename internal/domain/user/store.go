@@ -27,7 +27,7 @@ func NewStore(db *sql.DB) *Store {
 
 const userSelect = `
 SELECT id, email, password_hash, account_type, admin, disabled,
-       email_verified, totp_secret, totp_enabled, created_at, last_login_at,
+       email_verified, email_proven, totp_secret, totp_enabled, created_at, last_login_at,
        (SELECT COUNT(*) FROM user_passkeys p WHERE p.user_id = users.id)
 FROM users`
 
@@ -79,8 +79,8 @@ func (s *Store) put(ctx context.Context, db execer, u *usermodel.User) error {
 	_, err := db.ExecContext(ctx, s.Q(`
         INSERT INTO users (
             id, email, password_hash, account_type, admin, disabled,
-            email_verified, totp_secret, totp_enabled, created_at, last_login_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            email_verified, email_proven, totp_secret, totp_enabled, created_at, last_login_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             email           = excluded.email,
             password_hash   = excluded.password_hash,
@@ -88,13 +88,14 @@ func (s *Store) put(ctx context.Context, db execer, u *usermodel.User) error {
             admin           = excluded.admin,
             disabled        = excluded.disabled,
             email_verified  = excluded.email_verified,
+            email_proven    = excluded.email_proven,
             totp_secret     = excluded.totp_secret,
             totp_enabled    = excluded.totp_enabled,
             last_login_at   = excluded.last_login_at
     `),
 		u.ID, u.Email,
 		database.NullStr(u.PasswordHash),
-		int(u.AccountType), u.Admin, u.Disabled, u.EmailVerified,
+		int(u.AccountType), u.Admin, u.Disabled, u.EmailVerified, u.EmailProven,
 		u.TOTPSecret, u.TOTPEnabled, u.CreatedAt, database.NullTime(u.LastLoginAt),
 	)
 
@@ -224,11 +225,34 @@ func (s *Store) PutFirst(ctx context.Context, u *usermodel.User, onlyIfFirst boo
 	return first, tx.Commit()
 }
 
-// MarkEmailVerified flips the verification flag in place. A dedicated
+// provesMailbox is the email_proven an account has once the owner of its
+// mailbox acted. An account with a second factor or a passkey stays as
+// it was: somebody else may have enrolled them, a mailbox does not
+// remove them, and linking an identity provider would then let two
+// people into one account. Reclaim is the way out.
+const provesMailbox = `email_proven OR (NOT totp_enabled
+                AND NOT EXISTS (SELECT 1 FROM user_passkeys p WHERE p.user_id = users.id))`
+
+// MarkEmailVerified records a confirmed address: the account may sign
+// in, and the address is proven where provesMailbox says so. A dedicated
 // UPDATE rather than a Put so the confirm handler cannot lose a
 // concurrent change to the rest of the row.
 func (s *Store) MarkEmailVerified(ctx context.Context, userID string) error {
-	_, err := s.Exec(ctx, `UPDATE users SET email_verified = TRUE WHERE id = ?`, userID)
+	_, err := s.Exec(ctx, `
+        UPDATE users SET email_verified = TRUE, email_proven = `+provesMailbox+`
+        WHERE id = ?`, userID)
+
+	return err
+}
+
+// ResetPassword stores the password of a mailed reset, which confirms
+// the address as MarkEmailVerified does. The second factor, the recovery
+// codes and the passkeys stay: a mailbox is no reason to drop them, and
+// a person who lost them goes to an administrator.
+func (s *Store) ResetPassword(ctx context.Context, userID, hash string) error {
+	_, err := s.Exec(ctx, `
+        UPDATE users SET password_hash = ?, email_verified = TRUE, email_proven = `+provesMailbox+`
+        WHERE id = ?`, database.NullStr(hash), userID)
 
 	return err
 }
@@ -247,6 +271,76 @@ func (s *Store) SetPassword(ctx context.Context, userID, hash string) error {
 		database.NullStr(hash), userID)
 
 	return err
+}
+
+// ReplacePassword is SetPassword for the owner's own change: it writes
+// only while oldHash is still the stored one, and reports whether it
+// did. A change that verified the old password before a reset landed
+// must not put its own password over the reset.
+func (s *Store) ReplacePassword(ctx context.Context, userID, oldHash, hash string) (bool, error) {
+	res, err := s.Exec(ctx, `
+        UPDATE users SET password_hash = ?
+        WHERE id = ? AND password_hash IS NOT DISTINCT FROM ?
+    `, database.NullStr(hash), userID, database.NullStr(oldHash))
+	if err != nil {
+		return false, err
+	}
+
+	n, err := res.RowsAffected()
+
+	return n > 0, err
+}
+
+// Reclaim hands an account whose address was never proven to the owner
+// of that address, and reports whether there was one to hand over. The
+// password is replaced, or removed when hash is empty, and everything
+// else its earlier holder could sign in with goes in the same
+// transaction: passkeys, second factor, recovery codes and sessions.
+//
+// An administrator's act, never a mailed link's. False, with nothing
+// written, for an account already proven.
+func (s *Store) Reclaim(ctx context.Context, userID, hash string) (bool, error) {
+	tx, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, s.Q(`
+        UPDATE users SET
+            password_hash      = ?,
+            email_verified     = TRUE,
+            email_proven       = TRUE,
+            totp_secret        = '',
+            totp_enabled       = FALSE,
+            totp_failures      = 0,
+            totp_locked_until  = NULL,
+            login_failures     = 0,
+            login_locked_until = NULL
+        WHERE id = ? AND NOT email_proven
+    `), database.NullStr(hash), userID)
+	if err != nil {
+		return false, err
+	}
+
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+
+	if _, err := tx.ExecContext(ctx, s.Q(`DELETE FROM user_passkeys WHERE user_id = ?`), userID); err != nil {
+		return false, err
+	}
+
+	if _, err := tx.ExecContext(ctx, s.Q(`DELETE FROM user_recovery_codes WHERE user_id = ?`), userID); err != nil {
+		return false, err
+	}
+
+	if _, err := tx.ExecContext(ctx, s.Q(`UPDATE sessions SET revoked = TRUE WHERE user_id = ? AND revoked = FALSE`), userID); err != nil {
+		return false, err
+	}
+
+	return true, tx.Commit()
 }
 
 // SetTOTP writes the second-factor columns and nothing else, for the
@@ -397,7 +491,7 @@ func scanUser(r interface{ Scan(...any) error }) (*usermodel.User, error) {
 	// BOOLEAN.
 	var accountType int
 	if err := r.Scan(&u.ID, &u.Email, &passwordHash, &accountType,
-		&u.Admin, &u.Disabled, &u.EmailVerified, &u.TOTPSecret, &u.TOTPEnabled,
+		&u.Admin, &u.Disabled, &u.EmailVerified, &u.EmailProven, &u.TOTPSecret, &u.TOTPEnabled,
 		&u.CreatedAt, &lastLogin, &u.PasskeyCount); err != nil {
 		return nil, err
 	}
@@ -411,50 +505,29 @@ func scanUser(r interface{ Scan(...any) error }) (*usermodel.User, error) {
 	return &u, nil
 }
 
-// TOTPLockedUntil returns the end of the current lockout, or nil.
-func (s *Store) TOTPLockedUntil(ctx context.Context, userID string) (*time.Time, error) {
-	var until sql.NullTime
-	err := s.QueryRow(ctx, `SELECT totp_locked_until FROM users WHERE id = ?`, userID).Scan(&until)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-
-	// Before Valid, which is false on a failed read too: a database
-	// error must not read as "not locked".
-	if err != nil {
-		return nil, err
-	}
-
-	if !until.Valid {
-		return nil, nil
-	}
-
-	return &until.Time, nil
-}
-
-// RecordTOTPFailure counts one wrong code. On reaching limit it locks
-// the factor for lock and resets the count, so the next window starts
-// clean rather than re-locking on the first wrong code after it. One
-// statement, so two nodes counting the same attempt agree.
-func (s *Store) RecordTOTPFailure(ctx context.Context, userID string, limit int, lock time.Duration) (bool, error) {
-	var until sql.NullTime
-	err := s.QueryRow(ctx, `
+// ReserveTOTPAttempt counts one second-factor code BEFORE it is evaluated and
+// reports whether it may be. False means the account is locked, or gone.
+// The attempt that reaches limit starts the lock and resets the count,
+// so last says a wrong answer to it leaves the account locked. A right
+// answer clears both.
+//
+// One conditional UPDATE, so a burst cannot have more than limit
+// attempts evaluated, on however many nodes: a lock that is read first
+// and counted afterwards lets through everything that arrives between.
+func (s *Store) ReserveTOTPAttempt(ctx context.Context, userID string, limit int, lock time.Duration) (reserved, last bool, err error) {
+	err = s.QueryRow(ctx, `
         UPDATE users SET
             totp_locked_until = CASE WHEN totp_failures + 1 >= ?
-                THEN now() + make_interval(secs => ?) ELSE totp_locked_until END,
+                THEN now() + make_interval(secs => ?) END,
             totp_failures = CASE WHEN totp_failures + 1 >= ? THEN 0 ELSE totp_failures + 1 END
-        WHERE id = ?
-        RETURNING totp_locked_until
-    `, limit, lock.Seconds(), limit, userID).Scan(&until)
+        WHERE id = ? AND (totp_locked_until IS NULL OR totp_locked_until <= now())
+        RETURNING totp_locked_until IS NOT NULL
+    `, limit, lock.Seconds(), limit, userID).Scan(&last)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return false, false, nil
 	}
 
-	if err != nil {
-		return false, err
-	}
-
-	return until.Valid && until.Time.After(time.Now()), nil
+	return err == nil, last, err
 }
 
 // ClearTOTPFailures forgets the count and the lock after a right code.
@@ -464,50 +537,29 @@ func (s *Store) ClearTOTPFailures(ctx context.Context, userID string) error {
 	return err
 }
 
-// LoginLockedUntil returns the end of the current password lockout, or
-// nil. The first-factor twin of TOTPLockedUntil.
-func (s *Store) LoginLockedUntil(ctx context.Context, userID string) (*time.Time, error) {
-	var until sql.NullTime
-	err := s.QueryRow(ctx, `SELECT login_locked_until FROM users WHERE id = ?`, userID).Scan(&until)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-
-	// Before Valid, which is false on a failed read too: a database
-	// error must not read as "not locked".
-	if err != nil {
-		return nil, err
-	}
-
-	if !until.Valid {
-		return nil, nil
-	}
-
-	return &until.Time, nil
-}
-
-// RecordLoginFailure counts one wrong password. On reaching limit it
-// locks sign-in for lock and resets the count. One statement, as
-// RecordTOTPFailure is, so two nodes counting the same attempt agree.
-func (s *Store) RecordLoginFailure(ctx context.Context, userID string, limit int, lock time.Duration) (bool, error) {
-	var until sql.NullTime
-	err := s.QueryRow(ctx, `
+// ReserveLoginAttempt counts one password BEFORE it is evaluated and
+// reports whether it may be. False means the account is locked, or gone.
+// The attempt that reaches limit starts the lock and resets the count,
+// so last says a wrong answer to it leaves the account locked. A right
+// answer clears both.
+//
+// One conditional UPDATE, so a burst cannot have more than limit
+// attempts evaluated, on however many nodes: a lock that is read first
+// and counted afterwards lets through everything that arrives between.
+func (s *Store) ReserveLoginAttempt(ctx context.Context, userID string, limit int, lock time.Duration) (reserved, last bool, err error) {
+	err = s.QueryRow(ctx, `
         UPDATE users SET
             login_locked_until = CASE WHEN login_failures + 1 >= ?
-                THEN now() + make_interval(secs => ?) ELSE login_locked_until END,
+                THEN now() + make_interval(secs => ?) END,
             login_failures = CASE WHEN login_failures + 1 >= ? THEN 0 ELSE login_failures + 1 END
-        WHERE id = ?
-        RETURNING login_locked_until
-    `, limit, lock.Seconds(), limit, userID).Scan(&until)
+        WHERE id = ? AND (login_locked_until IS NULL OR login_locked_until <= now())
+        RETURNING login_locked_until IS NOT NULL
+    `, limit, lock.Seconds(), limit, userID).Scan(&last)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return false, false, nil
 	}
 
-	if err != nil {
-		return false, err
-	}
-
-	return until.Valid && until.Time.After(time.Now()), nil
+	return err == nil, last, err
 }
 
 // ClearLoginFailures forgets the count and the lock after a right

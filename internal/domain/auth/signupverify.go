@@ -129,8 +129,6 @@ func (h *Handler) VerifyEmailConfirm(c fiber.Ctx) error {
 		return response.Internal(c, err)
 	}
 
-	u.EmailVerified = true
-
 	// Any other link mailed earlier dies with this one.
 	if err := h.Runtime.Store.SignupVerify.InvalidateForUser(c.Context(), u.ID, now); err != nil {
 		slog.Warn("auth: invalidating sibling verification tokens failed", "user_id", u.ID, "err", err)
@@ -150,7 +148,7 @@ func (h *Handler) VerifyEmailConfirm(c fiber.Ctx) error {
 // VerifyEmailResend mails a fresh verification link.
 //
 // The response is identical whether the address is unknown, disabled,
-// or already verified - an unauthenticated endpoint that
+// or already proven - an unauthenticated endpoint that
 // distinguishes them is an account enumeration oracle.
 func (h *Handler) VerifyEmailResend(c fiber.Ctx) error {
 	if !h.Runtime.Config.Auth.Local.Enabled {
@@ -178,7 +176,9 @@ func (h *Handler) VerifyEmailResend(c fiber.Ctx) error {
 		return response.Internal(c, err)
 	}
 
-	if u == nil || u.Disabled || u.EmailVerified {
+	// An account that signs in with an unproven address may confirm it
+	// too.
+	if u == nil || u.Disabled || u.EmailProven {
 		slog.Info("auth: verification resend for an address with no unverified account", "client_ip", clientip.From(c))
 
 		return accepted()

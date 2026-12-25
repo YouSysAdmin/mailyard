@@ -165,3 +165,44 @@ func TestAKeyAboveTheCeilingFailsTheSignature(t *testing.T) {
 		t.Fatalf("got %+v, want one failed signature naming the ceiling", results)
 	}
 }
+
+// Every signed header is listed once more than it occurs, so a header
+// added above the signed one breaks the signature.
+func TestAHeaderAddedAfterSigningBreaksTheSignature(t *testing.T) {
+	priv, pub, err := GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := NewSigner("example.com", "mailyard", priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	raw := "X-Mailyard-Email-Id: 1\r\nMessage-ID: <1@example.com>\r\nDate: Mon, 02 Jan 2026 15:04:05 +0000\r\n" +
+		"From: a@example.com\r\nTo: b@example.net\r\nSubject: hi\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nhello\r\n"
+	signed, err := s.Sign([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	valid := func(msg []byte) bool {
+		t.Helper()
+		results, err := Verify(bytes.NewReader(msg), func(string) ([]string, error) { return []string{TXTValue(pub)}, nil })
+		if err != nil || len(results) != 1 {
+			t.Fatalf("verify: %+v %v", results, err)
+		}
+
+		return results[0].Valid
+	}
+
+	if !valid(signed) {
+		t.Fatal("the message as signed does not verify")
+	}
+
+	for _, name := range signedHeaders {
+		if valid(append([]byte(name+": forged\r\n"), signed...)) {
+			t.Errorf("a prepended %s left the signature valid", name)
+		}
+	}
+}

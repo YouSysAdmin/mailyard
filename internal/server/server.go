@@ -801,6 +801,17 @@ func securityHeaders(scriptSrc string, publicHTTPS bool) fiber.Handler {
 // help: they are evaluated after the body has already been read.
 var streamingPaths = []string{env.ConsolePath + "/api/events/stream"}
 
+// streamedDownloads are the bulk reads whose body is written from the
+// database as the caller takes it, or gives back an export slot when it
+// is done. The access logger reads a body to log its size, which would
+// hold the whole document in memory and give the slot back before a
+// byte went out, so redactURLs writes their entry instead.
+var streamedDownloads = []string{
+	"/api/v1/data/export",
+	"/api/v1/audit-log/export",
+	env.ConsolePath + "/api/security-log/export",
+}
+
 // skipPaths runs h for every request except the listed paths, which
 // are passed straight through.
 //

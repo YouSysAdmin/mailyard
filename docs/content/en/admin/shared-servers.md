@@ -14,6 +14,10 @@ Manage them under **Admin -> Shared SMTP**, or through `/api/v1/admin/shared-smt
 No project-scoped endpoint returns a shared server, and passwords are never serialized anywhere. A project gets
 *delivery* through the pool, not sight of it. `GET /api/v1/smtp-servers`
 lists only the project's own.
+
+When a pool server cannot be reached or refuses its login, the message and its events carry only
+`the shared pool could not deliver this message`. The full error, with the server's name and address, is in the
+server log. A reply about the message or a recipient is passed on as it is.
 {{< /callout >}}
 
 ## When the pool is used

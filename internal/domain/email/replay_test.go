@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,7 +28,7 @@ type replayEmails struct {
 	held emailmodel.KeyHolder
 }
 
-func (f replayEmails) ReserveKey(context.Context, string, string) (emailmodel.KeyHolder, bool, error) {
+func (f replayEmails) ReserveKey(context.Context, string, string, bool) (emailmodel.KeyHolder, bool, error) {
 	return f.held, false, nil
 }
 
@@ -102,5 +103,44 @@ func TestAReplayIsOnlyHandedToACallerWhoMayReadIt(t *testing.T) {
 				t.Errorf("a refused replay carried the record: %s", body)
 			}
 		})
+	}
+}
+
+// ledger records which of the two ledgers each request asked for.
+type ledger struct {
+	store.EmailStore
+	asked []bool
+}
+
+func (l *ledger) ReserveKey(_ context.Context, _, _ string, sandbox bool) (emailmodel.KeyHolder, bool, error) {
+	l.asked = append(l.asked, sandbox)
+
+	return emailmodel.KeyHolder{}, false, nil
+}
+
+// A send asks the ledger of real sends and a capture that of captures.
+func TestEachKindOfSendReservesInItsOwnLedger(t *testing.T) {
+	l := &ledger{}
+	h := &Handler{Runtime: &env.Runtime{Store: &store.Store{Email: l}}}
+	rc := &domain.RequestContext{Project: &projmodel.Project{ID: "proj-a"}}
+
+	app := fiber.New()
+	app.Post("/send", func(c fiber.Ctx) error { return h.sendOnce(c, rc, nil) })
+	app.Post("/capture", func(c fiber.Ctx) error { return h.captureOnce(c, rc, nil, 0) })
+
+	for _, path := range []string{"/send", "/capture"} {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req.Header.Set("Idempotency-Key", "order-1")
+
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_ = resp.Body.Close()
+	}
+
+	if !slices.Equal(l.asked, []bool{false, true}) {
+		t.Fatalf("asked for sandbox keys %v, want [false true]", l.asked)
 	}
 }

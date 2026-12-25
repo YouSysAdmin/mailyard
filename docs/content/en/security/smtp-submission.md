@@ -102,6 +102,8 @@ with three exceptions:
   `Content-Type`, `MIME-Version` and the rest of the [reserved set](/docs/email-sending/single-email#reserved-headers),
   `Sender` and the read-receipt headers among them. The recipients come from the envelope, the To and Cc
   headers are kept as the client wrote them, display names included, and `Reply-To` and `List-Unsubscribe` are lifted into their own fields.
+  A message with no `To` header, or one that names nobody or does not parse, goes out with
+  `To: undisclosed-recipients:;`, so a Bcc-only mailing shows no recipient the others.
 - **Mailyard's control headers** - anything under `X-Mailyard-` - are instructions to the listener
   (`X-Mailyard-Sandbox`, `X-Mailyard-Disable-Tracking`, `X-Mailyard-Sandbox-Retention`) and never leave with the
   message.

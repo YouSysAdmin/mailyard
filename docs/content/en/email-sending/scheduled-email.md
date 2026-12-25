@@ -33,6 +33,9 @@ A time in the past is refused with `send_at is in the past`, but only once it is
 minute of slack is there so a client whose clock runs slightly fast does not get its sends rejected. Inside the window,
 the message goes out now rather than being held.
 
+A time more than **90 days** ahead is refused with a `400`. For anything later, keep the date on your side and call
+`/emails/send` closer to it.
+
 ## What happens while it waits
 
 The message is a complete row in the [email log](/docs/email-sending/email-log) from the moment it is accepted, with
@@ -52,18 +55,17 @@ That matters for anything scheduled far ahead: removing a domain quietly kills t
 against it.
 {{< /callout >}}
 
-## There is no cancel
+## Cancelling one
 
-{{< callout type="warning" title="A scheduled message cannot be called back" >}}
-The API has no route to cancel or reschedule one. Once accepted, it will be sent at the named time.
+`POST /api/v1/emails/{id}/cancel` calls a scheduled message back, and needs `emails:write`. The row stays in the log
+with status `cancelled`, which is final, and an `email.cancelled` event is emitted. The console has the same action on
+the message's page.
 
-Data erasure will not remove it either — the erasure endpoints deliberately skip rows that are queued, scheduled or in
-flight, so there is no way through that door.
+It works until a worker takes the message, after which the call is refused. A message cannot be moved to another time:
+cancel it and send a new one.
 
-Schedule close to send, or keep the decision on your side and call `/emails/send` when the moment arrives. For
-anything, you may need to stop, a [campaign](/docs/campaigns/sending) is the right shape instead — those can be paused
-and cancelled.
-{{< /callout >}}
+Data erasure does not remove a scheduled message - the erasure endpoints skip rows that are queued, scheduled or in
+flight - so cancel it first.
 
 ## How the worker picks it up
 

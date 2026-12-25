@@ -44,7 +44,7 @@ const emailColumns = `id, project_id, created_by, api_key_id, credential_id, smt
        status, error_message, attempts, max_attempts, next_attempt_at, claimed_at,
        created_at, scheduled_at, sent_at,
        tracked, opened_at, clicked_at, open_count, click_count, delivered_via, signing,
-       tags, metadata, system`
+       tags, metadata, system, campaign_id`
 
 const emailSelect = `
 SELECT ` + emailColumns + `
@@ -475,9 +475,10 @@ const putColumns = `
             subject, template_name, html_body, text_body, attachments_json, headers_json,
             list_unsubscribe_url, list_unsubscribe_mailto, list_unsubscribe_post, unsubscribe_list_id,
             status, error_message, attempts, max_attempts, next_attempt_at, claimed_at,
-            created_at, scheduled_at, sent_at, tracked, signing, tags, metadata, system`
+            created_at, scheduled_at, sent_at, tracked, signing, tags, metadata, system,
+            campaign_id`
 
-const putValues = `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+const putValues = `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 // putSQL inserts the row and counts the send into email_volume, IN
 // THE SAME STATEMENT. Not a second Exec: two statements without a
@@ -533,7 +534,7 @@ func putArgs(e *emailmodel.Email) []any {
 		database.NullTime(e.NextAttemptAt), database.NullTime(e.ClaimedAt),
 		e.CreatedAt, database.NullTime(e.ScheduledAt), database.NullTime(e.SentAt),
 		e.Tracked, e.Signing, database.MustJSON(emptyTags(e.Tags)), database.MustJSON(emptyMetadata(e.Metadata)),
-		e.System,
+		e.System, database.NullStr(e.CampaignID),
 	}
 }
 
@@ -629,6 +630,41 @@ func (s *Store) Reset(ctx context.Context, projID, id string, recipients []strin
             recipients = ?
         WHERE project_id = ? AND id = ? AND status = ?
     `, emailmodel.StatusQueued, time.Now().UTC(), database.MustJSON(recipients), projID, id, emailmodel.StatusFailed)
+	if err != nil {
+		return false, err
+	}
+
+	n, err := res.RowsAffected()
+
+	return n > 0, err
+}
+
+// ResetCampaign is Reset for campaign mail, moving the campaign message
+// back to queued in the same statement. Left at failed, the message
+// would let its campaign be deleted while the mail is on its way out
+// with an unsubscribe link naming it. The campaign row is held against a
+// delete for the same reason. No message, no reset.
+func (s *Store) ResetCampaign(ctx context.Context, projID, id string, recipients []string) (bool, error) {
+	res, err := s.Exec(ctx, `
+        WITH cam AS (
+            SELECT c.id FROM campaigns c
+            JOIN campaign_messages m ON m.campaign_id = c.id
+            WHERE c.project_id = ? AND m.email_id = ?
+            FOR KEY SHARE OF c
+        ),
+        msg AS (
+            UPDATE campaign_messages SET status = 'queued', error_message = ''
+            WHERE email_id = ? AND status IN ('failed', 'queued')
+              AND campaign_id IN (SELECT id FROM cam)
+              AND EXISTS (SELECT 1 FROM emails e WHERE e.project_id = ? AND e.id = ? AND e.status = 'failed')
+            RETURNING email_id
+        )
+        UPDATE emails
+        SET status = 'queued', error_message = '', attempts = 0, next_attempt_at = ?, claimed_at = NULL,
+            recipients = ?
+        WHERE project_id = ? AND id = ? AND status = 'failed'
+          AND id IN (SELECT email_id FROM msg)
+    `, projID, id, id, projID, id, time.Now().UTC(), database.MustJSON(recipients), projID, id)
 	if err != nil {
 		return false, err
 	}
@@ -842,7 +878,7 @@ func scanEmail(r interface{ Scan(...any) error }) (*emailmodel.Email, error) {
 		&e.Status, &e.ErrorMessage, &e.Attempts, &e.MaxAttempts,
 		&nextAt, &claimedAt, &e.CreatedAt, &scheduledAt, &sentAt,
 		&e.Tracked, &openedAt, &clickedAt, &e.OpenCount, &e.ClickCount,
-		&e.DeliveredVia, &e.Signing, &tags, &metadata, &e.System); err != nil {
+		&e.DeliveredVia, &e.Signing, &tags, &metadata, &e.System, database.Str(&e.CampaignID)); err != nil {
 		return nil, err
 	}
 
@@ -915,20 +951,21 @@ const KeyReservationTTL = 5 * time.Minute
 // carries nothing produced yet, so a duplicate arriving while the first
 // request runs sees a pending holder and is told to wait rather than
 // handed a message that does not exist yet. A reservation older than
-// KeyReservationTTL that never produced anything is taken over.
-func (s *Store) ReserveKey(ctx context.Context, projID, key string) (emailmodel.KeyHolder, bool, error) {
+// KeyReservationTTL that never produced anything is taken over. sandbox
+// separates a capture's key from a real send's.
+func (s *Store) ReserveKey(ctx context.Context, projID, key string, sandbox bool) (emailmodel.KeyHolder, bool, error) {
 	// Twice at most: a row released between the insert and the read
 	// means the earlier request failed, and the key is free again.
 	for range 2 {
 		now := time.Now().UTC()
 		res, err := s.Exec(ctx, `
-            INSERT INTO email_idempotency (project_id, key, email_id, created_at)
-            VALUES (?, ?, NULL, ?)
-            ON CONFLICT (project_id, key) DO UPDATE SET created_at = excluded.created_at
+            INSERT INTO email_idempotency (project_id, key, sandbox, email_id, created_at)
+            VALUES (?, ?, ?, NULL, ?)
+            ON CONFLICT (project_id, key, sandbox) DO UPDATE SET created_at = excluded.created_at
             WHERE email_idempotency.email_id IS NULL
               AND email_idempotency.sandbox_email_id IS NULL
               AND email_idempotency.created_at < ?`,
-			projID, key, now, now.Add(-KeyReservationTTL))
+			projID, key, sandbox, now, now.Add(-KeyReservationTTL))
 		if err != nil {
 			return emailmodel.KeyHolder{}, false, err
 		}
@@ -941,8 +978,9 @@ func (s *Store) ReserveKey(ctx context.Context, projID, key string) (emailmodel.
 
 		var held emailmodel.KeyHolder
 		err = s.QueryRow(ctx, `
-            SELECT email_id, sandbox_email_id FROM email_idempotency WHERE project_id = ? AND key = ?`,
-			projID, key).Scan(database.Str(&held.EmailID), database.Str(&held.SandboxEmailID))
+            SELECT email_id, sandbox_email_id FROM email_idempotency
+            WHERE project_id = ? AND key = ? AND sandbox = ?`,
+			projID, key, sandbox).Scan(database.Str(&held.EmailID), database.Str(&held.SandboxEmailID))
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -955,7 +993,7 @@ func (s *Store) ReserveKey(ctx context.Context, projID, key string) (emailmodel.
 
 // CompleteKey records the message a reserved key produced.
 func (s *Store) CompleteKey(ctx context.Context, projID, key, emailID string) error {
-	_, err := s.Exec(ctx, `UPDATE email_idempotency SET email_id = ? WHERE project_id = ? AND key = ?`,
+	_, err := s.Exec(ctx, `UPDATE email_idempotency SET email_id = ? WHERE project_id = ? AND key = ? AND NOT sandbox`,
 		emailID, projID, key)
 
 	return err
@@ -963,7 +1001,7 @@ func (s *Store) CompleteKey(ctx context.Context, projID, key, emailID string) er
 
 // CompleteSandboxKey records the sandbox capture a reserved key produced.
 func (s *Store) CompleteSandboxKey(ctx context.Context, projID, key, sandboxEmailID string) error {
-	_, err := s.Exec(ctx, `UPDATE email_idempotency SET sandbox_email_id = ? WHERE project_id = ? AND key = ?`,
+	_, err := s.Exec(ctx, `UPDATE email_idempotency SET sandbox_email_id = ? WHERE project_id = ? AND key = ? AND sandbox`,
 		sandboxEmailID, projID, key)
 
 	return err
@@ -971,11 +1009,11 @@ func (s *Store) CompleteSandboxKey(ctx context.Context, projID, key, sandboxEmai
 
 // ReleaseKey gives a key back after the send it was reserved for
 // failed, so the retry that follows is not told it is a duplicate.
-func (s *Store) ReleaseKey(ctx context.Context, projID, key string) error {
+func (s *Store) ReleaseKey(ctx context.Context, projID, key string, sandbox bool) error {
 	_, err := s.Exec(ctx, `
         DELETE FROM email_idempotency
-        WHERE project_id = ? AND key = ? AND email_id IS NULL AND sandbox_email_id IS NULL`,
-		projID, key)
+        WHERE project_id = ? AND key = ? AND sandbox = ? AND email_id IS NULL AND sandbox_email_id IS NULL`,
+		projID, key, sandbox)
 
 	return err
 }

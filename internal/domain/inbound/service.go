@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -49,8 +50,8 @@ var (
 	ErrSenderSuppressed = errors.New("sender is suppressed")
 
 	// ErrDMARCFail maps to SMTP 550. Returned only when the From
-	// domain publishes p=reject AND the operator turned
-	// inbound.reject_on_dmarc_fail on.
+	// domain publishes p=reject, or the From header hides which domain
+	// it is, AND the operator turned inbound.reject_on_dmarc_fail on.
 	ErrDMARCFail = errors.New("dmarc policy rejects this message")
 
 	// ErrDuplicate marks an already-ingested message. The listener
@@ -290,10 +291,15 @@ func (s *Service) Ingest(ctx context.Context, d *dmodel.Domain, envelopeFrom str
 	// opted in. Both conditions, because either alone gets it wrong:
 	// honoring p=reject unasked silently eats forwarded mail, and
 	// refusing on our own judgement overrides a decision that is not
-	// ours to make.
+	// ours to make. A From header that hides whose policy applies counts
+	// as asked for, or writing one badly would be the way around it.
 	if s.RejectOnDMARCFail && auth.Rejectable() {
 		rec.Status = imodel.StatusRejected
 		rec.ErrorMessage = "dmarc: sender domain publishes p=reject and no aligned identifier passed"
+		if auth.PolicyIncomplete && auth.DMARCPolicy != "reject" {
+			rec.ErrorMessage = "dmarc: the From header could not be read in full, so the policy of its domains is unknown"
+		}
+
 		if perr := s.Inbound.Put(ctx, rec); perr != nil {
 			s.Log.Error("inbound: persist dmarc rejection failed", "err", perr)
 		}
@@ -329,6 +335,14 @@ func (s *Service) Ingest(ctx context.Context, d *dmodel.Domain, envelopeFrom str
 	if rec.Headers == nil {
 		rec.Headers = map[string]string{}
 	}
+
+	// A name with a space before its colon is another key here and the
+	// same header to a mail client.
+	maps.DeleteFunc(rec.Headers, func(name, _ string) bool {
+		name = strings.TrimSpace(name)
+
+		return strings.EqualFold(name, "Authentication-Results") || strings.EqualFold(name, "Return-Path")
+	})
 
 	rec.Headers["Authentication-Results"] = mailauth.AuthenticationResults(s.Hostname, auth)
 

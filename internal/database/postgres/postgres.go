@@ -24,6 +24,11 @@ type Postgres struct {
 	db  *sql.DB
 	dsn string
 
+	// locks is a second handle to the primary, for database.Locks and
+	// nothing else - see there. It opens no connection until a lock is
+	// taken.
+	locks *sql.DB
+
 	// replicas are read-only followers. Nil unless the operator
 	// configured any, and nothing reaches them by default - see
 	// database.Base.
@@ -46,6 +51,27 @@ type Pool struct {
 
 	// MaxIdleTime closes a connection idle this long.
 	MaxIdleTime time.Duration
+}
+
+// lockConns is how many named locks one node may hold or try for at the
+// same time. Past it a caller waits for a connection, which only other
+// lock holders are using.
+const lockConns = 8
+
+// forLocks is the pool database.Locks gets: small, never larger than the
+// main one, and with next to nothing kept warm since most nodes hold no
+// lock most of the time.
+func (p Pool) forLocks() Pool {
+	if p.MaxOpen <= 0 {
+		p.MaxOpen = lockConns
+	}
+
+	p.MaxOpen = min(p.MaxOpen, lockConns)
+
+	p.MaxIdle = 1
+	p.MaxIdleTime = time.Minute
+
+	return p
 }
 
 // apply configures db, leaving driver defaults where a field is 0.
@@ -181,7 +207,16 @@ func OpenWith(dsn string, replicaDSNs []string, migrate bool, pool Pool) (*Postg
 		slog.Info("postgres replica open", "dsn", redactDSN(rdsn))
 	}
 
-	return &Postgres{db: db, dsn: dsn, replicas: replicas}, nil
+	locks, err := sql.Open("pgx", dsn)
+	if err != nil {
+		closeAll(db, replicas)
+
+		return nil, fmt.Errorf("open the lock pool: %w", err)
+	}
+
+	pool.forLocks().apply(locks)
+
+	return &Postgres{db: db, dsn: dsn, locks: locks, replicas: replicas}, nil
 }
 
 func closeAll(db *sql.DB, replicas []*sql.DB) {
@@ -197,6 +232,8 @@ func (p *Postgres) Close() error {
 	for _, r := range p.replicas {
 		_ = r.Close()
 	}
+
+	_ = p.locks.Close()
 
 	return p.db.Close()
 }

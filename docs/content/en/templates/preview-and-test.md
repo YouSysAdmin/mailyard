@@ -132,7 +132,8 @@ curl -X POST http://localhost:3000/api/v1/templates/$TPL/send-test \
 **five**
 addresses.
 
-This is a genuine send. It renders the active version, attaches the template's files, checks suppressions and quota, and
+This is a genuine send, so the caller needs `emails:write` as well as `templates:write`, and is refused with a `403`
+naming the missing permission otherwise. It renders the active version, attaches the template's files, checks suppressions and quota, and
 puts a row in the email log like any other message:
 
 ```json

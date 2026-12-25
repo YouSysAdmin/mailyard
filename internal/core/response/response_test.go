@@ -76,3 +76,32 @@ func TestAnIDThatCannotBeAUUIDIsNotFound(t *testing.T) {
 		})
 	}
 }
+
+// Uploaded bytes never leave as a script, since script-src 'self' covers
+// the download routes. Any other type is served as it was declared.
+func TestAnAttachmentIsNeverServedAsAScript(t *testing.T) {
+	for declared, want := range map[string]string{
+		"text/javascript":                    fiber.MIMEOctetStream,
+		"Application/X-JavaScript":           fiber.MIMEOctetStream,
+		"text/javascript; charset=utf-8":     fiber.MIMEOctetStream,
+		"application/ecmascript":             fiber.MIMEOctetStream,
+		"text/jscript":                       fiber.MIMEOctetStream,
+		"text/livescript":                    fiber.MIMEOctetStream,
+		`text/plain; a="b, text/ecmascript"`: fiber.MIMEOctetStream,
+		"not a type":                         fiber.MIMEOctetStream,
+		"application/pdf":                    "application/pdf",
+		"text/plain; charset=utf-8":          "text/plain; charset=utf-8",
+	} {
+		app := fiber.New()
+		app.Get("/x", func(c fiber.Ctx) error { return Attachment(c, "f", declared, []byte("1")) })
+		res, err := app.Test(httptest.NewRequest("GET", "/x", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_ = res.Body.Close()
+		if got := res.Header.Get("Content-Type"); got != want {
+			t.Errorf("%q is served as %q, want %q", declared, got, want)
+		}
+	}
+}

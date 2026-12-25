@@ -21,6 +21,7 @@ import (
 	scmodel "github.com/yousysadmin/mailyard/internal/models/smtpcredential"
 
 	"github.com/yousysadmin/mailyard/internal/core/iplimit"
+	"github.com/yousysadmin/mailyard/internal/core/smtpclient"
 )
 
 // fakeKeys implements store.APIKeyStore over a single in-memory key.
@@ -271,6 +272,45 @@ func TestRelayKeepsDisplayNamesAndDedupesRecipients(t *testing.T) {
 
 	if want := `"Ops, Team" <ops@example.com>`; req.Cc != want {
 		t.Errorf("Cc header = %q, want %q", req.Cc, want)
+	}
+}
+
+// A client that named nobody in To gets the empty group. An empty To
+// would have the builder write the envelope, and every recipient of a
+// Bcc-only mailing would read the addresses of all the others.
+func TestABlindRecipientIsNeverWrittenToAHeader(t *testing.T) {
+	for name, headers := range map[string]string{
+		"no To":         "",
+		"empty group":   "To: undisclosed-recipients:;\r\n",
+		"spaced group":  "To: undisclosed-recipients: ;\r\n",
+		"Cc only":       "Cc: news@example.com\r\n",
+		"malformed To":  "To: List <a@example.com\r\n",
+		"control named": "To: news@example.com\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			sender := &fakeSender{}
+			addr, token := startServer(t, sender, canSend, false)
+
+			msg := "From: news@example.com\r\n" + headers + "Subject: s\r\n\r\nbody\r\n"
+			blind := []string{"a@example.com", "b@example.com"}
+			if err := submit(addr, token, "news@example.com", blind, msg); err != nil {
+				t.Fatalf("submit: %v", err)
+			}
+
+			req := sender.lastReq
+			raw, err := (&smtpclient.Message{
+				From: req.From, To: req.To, HeaderTo: req.HeaderTo, Cc: req.Cc, Subject: req.Subject, Text: req.Text,
+			}).Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for _, rcpt := range blind {
+				if strings.Contains(string(raw), rcpt) {
+					t.Errorf("the message names %s:\n%s", rcpt, raw)
+				}
+			}
+		})
 	}
 }
 

@@ -37,7 +37,7 @@ Fixed-window counters on the HTTP edge, configured under `ratelimit`:
 | Setting                                   | Env                                                | Default | Description                                                |
 |-------------------------------------------|----------------------------------------------------|---------|------------------------------------------------------------|
 | `ratelimit.enabled`                       | `MAILYARD_RATELIMIT_ENABLED`                       | `true`  | Master switch for every limiter below.                     |
-| `ratelimit.login_per_minute`              | `MAILYARD_RATELIMIT_LOGIN_PER_MINUTE`              | `10`    | Console sign-in, keyed by client IP.                       |
+| `ratelimit.login_per_minute`              | `MAILYARD_RATELIMIT_LOGIN_PER_MINUTE`              | `10`    | Console sign-in, keyed by client IP, an IPv6 one by its /64. |
 | `ratelimit.oidc_per_minute`               | `MAILYARD_RATELIMIT_OIDC_PER_MINUTE`               | `30`    | The OIDC callback, keyed by client IP.                     |
 | `ratelimit.api_per_minute`                | `MAILYARD_RATELIMIT_API_PER_MINUTE`                | `120`   | `/api/v1/*`, keyed by API key (falling back to client IP). |
 | `ratelimit.session_per_minute`            | `MAILYARD_RATELIMIT_SESSION_PER_MINUTE`            | `600`   | `/api/v1/*` from a signed-in console session, per session. |
@@ -71,7 +71,8 @@ same `invalid credentials` a wrong password gets. The lock is held against the a
 not failed a password for the account is admitted to a single attempt, and a wrong one puts it under the lock too. That
 is what keeps a stranger who knows an administrator's address from locking the administrator out. Those fresh addresses
 are capped at ten per account per lockout window, and an IPv6 address counts by its /64, or the lock would cap nothing.
-A right password clears the count. Passkey and SSO sign-in are not subject to it - neither takes a password to guess.
+An attempt is counted before the password is looked at, so guesses sent at once get no further than guesses sent one after
+another. A right password clears the count. Passkey and SSO sign-in are not subject to it - neither takes a password to guess.
 
 The last three are paced by other software rather than by a person at a keyboard, which is why they sit an order of
 magnitude higher. SNS retries hard and for hours, so throttling it loses bounces. A hundred nodes reporting every two
@@ -109,6 +110,8 @@ sender retries. `0` disables one.
 | `submission.rate_per_minute`         | `60`    | The submission listener, mail from an application you authenticate. |
 | `inbound.rate_per_minute`            | `120`   | The MX-facing listener, mail from the internet.                     |
 | `relay_node.inbound.rate_per_minute` | `120`   | A relay node's own MX, set in the config file on that machine.      |
+
+A relay node also limits what one session may do: 100 messages, then `421 4.7.0`.
 
 The check runs when the session opens, before AUTH and before anything is parsed, so an abusive client is shed before it
 costs a database round trip.

@@ -100,37 +100,36 @@ func TestClaimTOTPStepIsAtomic(t *testing.T) {
 	}
 }
 
-// The password lockout is one statement on the row: the limit-th wrong
-// password locks, the count resets with it, and a right password clears
-// both.
-func TestRecordLoginFailureLocksAtTheLimit(t *testing.T) {
+// An attempt is counted before it is evaluated: the limit-th locks and
+// says so, the one after it is refused, and a right password clears
+// both. The lock ends by itself, with a clean count.
+func TestReserveLoginAttemptLocksAtTheLimit(t *testing.T) {
 	s := newTestStore(t)
 	const id = "1ce81574-b36f-4f3e-8e6e-dabcaaf8f5b1"
 
-	for i := 1; i < 3; i++ {
-		locked, err := s.RecordLoginFailure(t.Context(), id, 3, time.Minute)
-		if err != nil || locked {
-			t.Fatalf("failure %d: locked=%v err=%v, want unlocked", i, locked, err)
+	attempt := func(name string, wantReserved, wantLast bool) {
+		t.Helper()
+		reserved, last, err := s.ReserveLoginAttempt(t.Context(), id, 3, time.Minute)
+		if err != nil || reserved != wantReserved || last != wantLast {
+			t.Fatalf("%s: reserved=%v last=%v err=%v, want %v %v", name, reserved, last, err, wantReserved, wantLast)
 		}
 	}
 
-	locked, err := s.RecordLoginFailure(t.Context(), id, 3, time.Minute)
-	if err != nil || !locked {
-		t.Fatalf("third failure: locked=%v err=%v, want locked", locked, err)
-	}
-
-	until, err := s.LoginLockedUntil(t.Context(), id)
-	if err != nil || until == nil || !until.After(time.Now()) {
-		t.Fatalf("LoginLockedUntil = %v, %v, want a future time", until, err)
-	}
+	attempt("first", true, false)
+	attempt("second", true, false)
+	attempt("third", true, true)
+	attempt("while locked", false, false)
 
 	if err := s.ClearLoginFailures(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
 
-	if until, _ := s.LoginLockedUntil(t.Context(), id); until != nil {
-		t.Fatalf("still locked until %v after a right password", until)
-	}
+	attempt("after a right password", true, false)
+	attempt("second again", true, false)
+	attempt("third again", true, true)
+
+	dbtestExec(t, s.DB(), `UPDATE users SET login_locked_until = now() - interval '1 second' WHERE id = $1`, id)
+	attempt("after the lock ran out", true, false)
 }
 
 // Demoting or disabling the last enabled administrator is refused

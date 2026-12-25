@@ -57,7 +57,7 @@ type quotaNodes struct {
 	puts int
 }
 
-func (*quotaNodes) ListAll(context.Context) ([]*nodemodel.Node, error) { return nil, nil }
+func (*quotaNodes) List(context.Context, string) ([]*nodemodel.Node, error) { return nil, nil }
 
 func (n *quotaNodes) Put(context.Context, *nodemodel.Node) error {
 	n.puts++

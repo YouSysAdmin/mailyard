@@ -108,6 +108,28 @@ func (b *Base) QueryRow(ctx context.Context, query string, args ...any) *sql.Row
 	return b.db.QueryRowContext(ctx, b.Q(query), args...)
 }
 
+// QueryIDs runs a read of one id column against the PRIMARY.
+func (b *Base) QueryIDs(ctx context.Context, query string, args ...any) ([]string, error) {
+	//sqlconst:allow the query is checked at each QueryIDs call site
+	rows, err := b.db.QueryContext(ctx, b.Q(query), args...)
+	if err != nil {
+		return nil, err
+	}
+
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+
+		out = append(out, id)
+	}
+
+	return out, rows.Err()
+}
+
 // ReadQuery and ReadQueryRow are Query and QueryRow against a read
 // replica, falling back to the primary when none is configured.
 //

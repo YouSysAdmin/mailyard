@@ -44,7 +44,7 @@ const saving = ref(false)
 async function load() {
   loading.value = true
   try {
-    sheets.value = (await stylesheetsApi.list()).data.stylesheets ?? []
+    sheets.value = await stylesheetsApi.list()
   } catch (e) {
     notify.error(apiErrorMessage(e, 'Failed to load the stylesheets'))
   } finally {

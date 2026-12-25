@@ -901,6 +901,11 @@ type GroupUpdateInput struct {
 	MakeDefault bool    `json:"make_default"`
 }
 
+// IdentitiesResponse is the response body.
+type IdentitiesResponse struct {
+	Identities []LinkedIdentity `json:"identities"`
+}
+
 // ImportError is the wire body.
 type ImportError struct {
 	Index int64  `json:"index"`
@@ -1102,6 +1107,16 @@ type LanguageUpsertInput struct {
 // LimitsResponse is the response body.
 type LimitsResponse struct {
 	Limits SendingLimits `json:"limits"`
+}
+
+// LinkedIdentity is the wire body.
+type LinkedIdentity struct {
+	ProviderID   string    `json:"provider_id"`
+	ProviderName string    `json:"provider_name"`
+	Subject      string    `json:"subject"`
+	Email        string    `json:"email"`
+	CreatedAt    time.Time `json:"created_at"`
+	LastLoginAt  time.Time `json:"last_login_at"`
 }
 
 // List is the wire body.
@@ -1306,23 +1321,24 @@ type MessageResponse struct {
 
 // NodeView is the wire body.
 type NodeView struct {
-	ID             string     `json:"id"`
-	ProjectID      string     `json:"project_id,omitempty"`
-	ServerID       string     `json:"server_id"`
-	Name           string     `json:"name"`
-	Version        string     `json:"version,omitempty"`
-	PublicIP       string     `json:"public_ip,omitempty"`
-	LastSeenAt     *time.Time `json:"last_seen_at,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	InboundEnabled bool       `json:"inbound_enabled"`
-	InboundQueued  int64      `json:"inbound_queued"`
-	LastInboundAt  *time.Time `json:"last_inbound_at,omitempty"`
-	Mode           string     `json:"mode"`
-	Host           string     `json:"host"`
-	Port           int64      `json:"port"`
-	Status         string     `json:"status"`
-	ProjectName    string     `json:"project_name,omitempty"`
-	Alive          bool       `json:"alive"`
+	ID                  string     `json:"id"`
+	ProjectID           string     `json:"project_id,omitempty"`
+	ServerID            string     `json:"server_id"`
+	Name                string     `json:"name"`
+	Version             string     `json:"version,omitempty"`
+	PublicIP            string     `json:"public_ip,omitempty"`
+	LastSeenAt          *time.Time `json:"last_seen_at,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
+	InboundEnabled      bool       `json:"inbound_enabled"`
+	InboundQueued       int64      `json:"inbound_queued"`
+	LastInboundAt       *time.Time `json:"last_inbound_at,omitempty"`
+	Mode                string     `json:"mode"`
+	Host                string     `json:"host"`
+	Port                int64      `json:"port"`
+	Status              string     `json:"status"`
+	ProjectName         string     `json:"project_name,omitempty"`
+	Alive               bool       `json:"alive"`
+	PlatformSuspendedAt *time.Time `json:"platform_suspended_at,omitempty"`
 }
 
 // Notification is the wire body.
@@ -1882,28 +1898,29 @@ type SentVia struct {
 
 // Server is the wire body.
 type Server struct {
-	ID              string            `json:"id"`
-	ProjectID       string            `json:"project_id,omitempty"`
-	CreatedBy       string            `json:"created_by,omitempty"`
-	Name            string            `json:"name"`
-	Host            string            `json:"host"`
-	Port            int64             `json:"port"`
-	Username        string            `json:"username,omitempty"`
-	Encryption      string            `json:"encryption"`
-	SkipDKIM        bool              `json:"skip_dkim"`
-	AllowedEmails   []string          `json:"allowed_emails"`
-	AllowedDomains  []string          `json:"allowed_domains"`
-	GroupID         string            `json:"group_id,omitempty"`
-	Priority        int64             `json:"priority"`
-	Status          string            `json:"status"`
-	ValidationError string            `json:"validation_error,omitempty"`
-	ValidatedAt     *time.Time        `json:"validated_at,omitempty"`
-	CreatedAt       time.Time         `json:"created_at"`
-	SESTopicARN     string            `json:"ses_topic_arn,omitempty"`
-	NodeID          string            `json:"node_id,omitempty"`
-	LastSeenAt      *time.Time        `json:"last_seen_at,omitempty"`
-	Provider        string            `json:"provider,omitempty"`
-	ProviderConfig  map[string]string `json:"provider_config,omitempty"`
+	ID                  string            `json:"id"`
+	ProjectID           string            `json:"project_id,omitempty"`
+	CreatedBy           string            `json:"created_by,omitempty"`
+	Name                string            `json:"name"`
+	Host                string            `json:"host"`
+	Port                int64             `json:"port"`
+	Username            string            `json:"username,omitempty"`
+	Encryption          string            `json:"encryption"`
+	SkipDKIM            bool              `json:"skip_dkim"`
+	AllowedEmails       []string          `json:"allowed_emails"`
+	AllowedDomains      []string          `json:"allowed_domains"`
+	GroupID             string            `json:"group_id,omitempty"`
+	Priority            int64             `json:"priority"`
+	Status              string            `json:"status"`
+	ValidationError     string            `json:"validation_error,omitempty"`
+	ValidatedAt         *time.Time        `json:"validated_at,omitempty"`
+	CreatedAt           time.Time         `json:"created_at"`
+	SESTopicARN         string            `json:"ses_topic_arn,omitempty"`
+	NodeID              string            `json:"node_id,omitempty"`
+	LastSeenAt          *time.Time        `json:"last_seen_at,omitempty"`
+	PlatformSuspendedAt *time.Time        `json:"platform_suspended_at,omitempty"`
+	Provider            string            `json:"provider,omitempty"`
+	ProviderConfig      map[string]string `json:"provider_config,omitempty"`
 }
 
 // ServerResponse is the response body.
@@ -1954,29 +1971,30 @@ type ShareResponse struct {
 
 // Shared is the wire body.
 type Shared struct {
-	ID              string            `json:"id"`
-	ProjectID       string            `json:"project_id,omitempty"`
-	CreatedBy       string            `json:"created_by,omitempty"`
-	Name            string            `json:"name"`
-	Host            string            `json:"host"`
-	Port            int64             `json:"port"`
-	Username        string            `json:"username,omitempty"`
-	Encryption      string            `json:"encryption"`
-	SkipDKIM        bool              `json:"skip_dkim"`
-	AllowedEmails   []string          `json:"allowed_emails"`
-	AllowedDomains  []string          `json:"allowed_domains"`
-	GroupID         string            `json:"group_id,omitempty"`
-	Priority        int64             `json:"priority"`
-	Status          string            `json:"status"`
-	ValidationError string            `json:"validation_error,omitempty"`
-	ValidatedAt     *time.Time        `json:"validated_at,omitempty"`
-	CreatedAt       time.Time         `json:"created_at"`
-	SESTopicARN     string            `json:"ses_topic_arn,omitempty"`
-	NodeID          string            `json:"node_id,omitempty"`
-	LastSeenAt      *time.Time        `json:"last_seen_at,omitempty"`
-	Provider        string            `json:"provider,omitempty"`
-	ProviderConfig  map[string]string `json:"provider_config,omitempty"`
-	SecurityMode    string            `json:"security_mode"`
+	ID                  string            `json:"id"`
+	ProjectID           string            `json:"project_id,omitempty"`
+	CreatedBy           string            `json:"created_by,omitempty"`
+	Name                string            `json:"name"`
+	Host                string            `json:"host"`
+	Port                int64             `json:"port"`
+	Username            string            `json:"username,omitempty"`
+	Encryption          string            `json:"encryption"`
+	SkipDKIM            bool              `json:"skip_dkim"`
+	AllowedEmails       []string          `json:"allowed_emails"`
+	AllowedDomains      []string          `json:"allowed_domains"`
+	GroupID             string            `json:"group_id,omitempty"`
+	Priority            int64             `json:"priority"`
+	Status              string            `json:"status"`
+	ValidationError     string            `json:"validation_error,omitempty"`
+	ValidatedAt         *time.Time        `json:"validated_at,omitempty"`
+	CreatedAt           time.Time         `json:"created_at"`
+	SESTopicARN         string            `json:"ses_topic_arn,omitempty"`
+	NodeID              string            `json:"node_id,omitempty"`
+	LastSeenAt          *time.Time        `json:"last_seen_at,omitempty"`
+	PlatformSuspendedAt *time.Time        `json:"platform_suspended_at,omitempty"`
+	Provider            string            `json:"provider,omitempty"`
+	ProviderConfig      map[string]string `json:"provider_config,omitempty"`
+	SecurityMode        string            `json:"security_mode"`
 }
 
 // SharedCreateInput is the request body.
@@ -2097,6 +2115,7 @@ type Stylesheet struct {
 // StylesheetListResponse is the response body.
 type StylesheetListResponse struct {
 	Stylesheets []*Stylesheet `json:"stylesheets"`
+	Total       int64         `json:"total"`
 }
 
 // StylesheetResponse is the response body.
@@ -2593,6 +2612,7 @@ type User struct {
 	Admin         bool       `json:"admin"`
 	Disabled      bool       `json:"disabled"`
 	EmailVerified bool       `json:"email_verified"`
+	EmailProven   bool       `json:"email_proven"`
 	TOTPEnabled   bool       `json:"totp_enabled"`
 	PasskeyCount  int64      `json:"passkey_count"`
 	CreatedAt     time.Time  `json:"created_at"`
@@ -2617,6 +2637,7 @@ type UserUpdateInput struct {
 	Admin         *bool  `json:"admin"`
 	Disabled      *bool  `json:"disabled"`
 	EmailVerified *bool  `json:"email_verified"`
+	EmailProven   *bool  `json:"email_proven"`
 }
 
 // Variant is the wire body.

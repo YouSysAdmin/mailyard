@@ -205,7 +205,11 @@ func startReceiveListener(cfg *env.Config, agent *relayagent.Agent, log *slog.Lo
 		return nil, fmt.Errorf("relay node inbound tls: %w", err)
 	}
 
-	backend := agent.ReceiveListener(in.MaxMessageSize, in.RatePerMinute)
+	backend := agent.ReceiveListener(in.MaxMessageSize, in.RatePerMinute, relayagent.ReceivedLimits{
+		Bytes:     in.MaxQueuedBytes,
+		Messages:  in.MaxQueuedMessages,
+		FreeBytes: in.MinFreeBytes,
+	})
 
 	srv := relayagent.NewReceiveServer(backend, in.Addr, cfg.RelayNode.Hostname, tlsCfg)
 	if strings.EqualFold(cfg.Logging.Level, "debug") {
