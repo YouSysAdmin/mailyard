@@ -195,3 +195,93 @@ func TestARolePatchKeepsTheFieldsItDoesNotName(t *testing.T) {
 		t.Fatalf("role after rename: %+v", got)
 	}
 }
+
+// What holds more than the caller is not theirs to change: a role, the
+// default role, or a member. An owner changes all of them.
+func TestTheStrongerAreNotChanged(t *testing.T) {
+	st, proj, _ := roleFixture(t)
+	ctx := t.Context()
+
+	people := &projmodel.Role{ProjectID: proj, Name: "people",
+		Permissions: []string{"members:read", "members:write", "members:delete"}}
+	reader := &projmodel.Role{ProjectID: proj, Name: "reader", Permissions: []string{"members:read"}}
+	everything := &projmodel.Role{ProjectID: proj, Name: "everything", Permissions: everyPermission()}
+	for _, r := range []*projmodel.Role{people, reader, everything} {
+		if err := st.PutRole(ctx, r); err != nil {
+			t.Fatalf("put role %s: %v", r.Name, err)
+		}
+	}
+
+	if ok, err := st.SetDefaultRole(ctx, proj, everything.ID); err != nil || !ok {
+		t.Fatalf("set default: ok=%v err=%v", ok, err)
+	}
+
+	with := func(role string) string {
+		id := addRoleMember(t, st, proj, false)
+		if role == "" {
+			return id
+		}
+
+		if ok, err := st.SetMemberRole(ctx, proj, id, role); err != nil || !ok {
+			t.Fatalf("assign role: ok=%v err=%v", ok, err)
+		}
+
+		return id
+	}
+	manager, weak, strong, inherits := with(people.ID), with(reader.ID), with(everything.ID), with("")
+	owner := addRoleMember(t, st, proj, true)
+	boss := addRoleMember(t, st, proj, true)
+
+	users := &fakeUsers{byEmail: map[string]*usermodel.User{"strong@example.invalid": {ID: strong}}}
+	h := &Handler{Runtime: &env.Runtime{Store: &store.Store{Project: st, User: users}, Config: &env.Config{}}}
+	app := fiber.New()
+	app.Use(func(c fiber.Ctx) error {
+		c.Locals(domain.ContextKey, &domain.RequestContext{User: &usermodel.User{ID: c.Get("X-Test-User")}})
+
+		return c.Next()
+	})
+	app.Post("/projects/:id/members", h.AddMember)
+	app.Patch("/projects/:id/members/:userId", h.UpdateMember)
+	app.Delete("/projects/:id/members/:userId", h.RemoveMember)
+	app.Patch("/projects/:id/roles/:roleId", h.UpdateRole)
+	app.Put("/projects/:id/default-role", h.SetDefaultRole)
+
+	toReader := `{"role_id":"` + reader.ID + `"}`
+	for _, tc := range []struct {
+		name, caller, method, path, body string
+		want                             int
+	}{
+		{"demote a stronger member", manager, "PATCH", "/members/" + strong, toReader, 403},
+		{"demote one strong by the default role", manager, "PATCH", "/members/" + inherits, toReader, 403},
+		{"change an owner's role", manager, "PATCH", "/members/" + owner, toReader, 403},
+		{"re-add a stronger member", manager, "POST", "/members", `{"email":"strong@example.invalid","role_id":"` + reader.ID + `"}`, 403},
+		{"remove a stronger member", manager, "DELETE", "/members/" + strong, "", 403},
+		{"narrow a stronger role", manager, "PATCH", "/roles/" + everything.ID, `{"permissions":["members:read"]}`, 403},
+		{"rename a stronger role", manager, "PATCH", "/roles/" + everything.ID, `{"name":"x"}`, 403},
+		{"replace a stronger default", manager, "PUT", "/default-role", toReader, 403},
+		{"clear a stronger default", manager, "PUT", "/default-role", `{"role_id":""}`, 403},
+
+		{"change a weaker role", manager, "PATCH", "/roles/" + reader.ID, `{"name":"viewer"}`, 200},
+		{"change a weaker member", manager, "PATCH", "/members/" + weak, toReader, 200},
+		{"remove a weaker member", manager, "DELETE", "/members/" + weak, "", 204},
+		{"change oneself", manager, "PATCH", "/members/" + manager, `{"role_id":"` + people.ID + `"}`, 200},
+		{"a strong member leaves", inherits, "DELETE", "/members/" + inherits, "", 204},
+
+		{"an owner demotes", boss, "PATCH", "/members/" + strong, toReader, 200},
+		{"an owner changes the default", boss, "PUT", "/default-role", toReader, 200},
+		{"an owner narrows a role", boss, "PATCH", "/roles/" + everything.ID, `{"permissions":["members:read"]}`, 200},
+	} {
+		req := httptest.NewRequest(tc.method, "/projects/"+proj+tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Test-User", tc.caller)
+		res, err := app.Test(req, fiber.TestConfig{Timeout: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_ = res.Body.Close()
+		if res.StatusCode != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, res.StatusCode, tc.want)
+		}
+	}
+}

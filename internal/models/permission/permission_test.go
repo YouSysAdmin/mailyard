@@ -3,6 +3,7 @@
 package permission
 
 import (
+	"slices"
 	"sort"
 	"testing"
 )
@@ -332,5 +333,25 @@ func TestTheSandboxFlagIsTheWholeDefinition(t *testing.T) {
 	// list has everywhere else.
 	if len(ForKey(nil, false)) != 0 {
 		t.Error("a key with no flag and no list was granted something")
+	}
+}
+
+// The wildcard is more than any list, and nothing is more than it.
+func TestBeyond(t *testing.T) {
+	some := FromStrings([]string{"emails:read", "members:write"})
+	for name, tc := range map[string]struct {
+		held, other Set
+		want        []string
+	}{
+		"the same":            {some, some, nil},
+		"less":                {some, FromStrings([]string{"emails:read"}), nil},
+		"more":                {some, FromStrings([]string{"emails:read", "emails:write"}), []string{"emails:write"}},
+		"the wildcard":        {some, NewSet(All), []string{All}},
+		"held is everything":  {NewSet(All), NewSet(All), nil},
+		"nothing against any": {nil, some, []string{"emails:read", "members:write"}},
+	} {
+		if got := tc.held.Beyond(tc.other); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
 	}
 }

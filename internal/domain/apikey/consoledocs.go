@@ -41,7 +41,7 @@ func ConsoleDocs() []apidoc.Route {
 			Method:      "PATCH",
 			Path:        "/api-keys/:id",
 			Summary:     "Update",
-			Description: "Needs the `apikeys:write` permission. `name`, `allowed_ips` and `expires_at`, each only when sent - `allowed_ips: []` lifts the restriction and `expires_at: \"never\"` clears the expiry. Permissions and the sandbox flag are not editable: a key that may do something else is a new key.",
+			Description: "Needs the `apikeys:write` permission. `name`, `allowed_ips` and `expires_at`, each only when sent - `allowed_ips: []` lifts the restriction and `expires_at: \"never\"` clears the expiry. Permissions and the sandbox flag are not editable: a key that may do something else is a new key. A key holding a permission you do not hold answers `403`.",
 			PathParams:  []apidoc.Param{{Name: "id"}},
 			Request:     updateInput{},
 			Responses:   []apidoc.Response{apidoc.OK("The result.", APIKeyResponse{})},

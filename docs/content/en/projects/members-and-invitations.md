@@ -67,6 +67,10 @@ project answers `404`, the same answer a role belonging to another project gets.
 You may only hand out what you hold yourself. A role granting a permission you lack answers `403`, and so does clearing
 a role when the project's default role grants one - the member would inherit it.
 
+The same goes for what is already there. A role or a member holding a permission you lack is not yours to change, to
+replace as the default or to remove, and the request answers `403`. A project owner holds everything and may change
+anybody.
+
 The same endpoint grants and revokes **ownership**:
 
 ```json

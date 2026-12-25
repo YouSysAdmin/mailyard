@@ -43,7 +43,7 @@ func ConsoleDocs() []apidoc.Route {
 			Method:      "PATCH",
 			Path:        "/smtp-credentials/:id",
 			Summary:     "Update",
-			Description: "Needs the `apikeys:write` permission. `name`, `allowed_ips` and `smtp_group`, each only when sent - `allowed_ips: []` lifts the restriction and `smtp_group: \"none\"` puts the credential back on the default group. The password and the sandbox flag are not editable.",
+			Description: "Needs the `apikeys:write` permission, and `emails:write` as well, or `sandbox:write` for a sandbox credential. `name`, `allowed_ips` and `smtp_group`, each only when sent - `allowed_ips: []` lifts the restriction and `smtp_group: \"none\"` puts the credential back on the default group. The password and the sandbox flag are not editable.",
 			PathParams:  []apidoc.Param{{Name: "id"}},
 			Request:     updateInput{},
 			Responses:   []apidoc.Response{apidoc.OK("The result.", CredentialResponse{})},

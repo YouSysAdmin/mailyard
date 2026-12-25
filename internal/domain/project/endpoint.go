@@ -576,6 +576,18 @@ func (h *Handler) AddMember(c fiber.Ctx) error {
 		return resp
 	}
 
+	// Adding somebody who is already here reassigns them.
+	present, err := h.Runtime.Store.Project.GetMember(c.Context(), w.ID, u.ID)
+	if err != nil {
+		return response.Internal(c, err)
+	}
+
+	if present != nil {
+		if resp, refused := refuseStrongerMember(c, acc, present); refused {
+			return resp
+		}
+	}
+
 	if err := h.Runtime.Store.Project.PutMember(c.Context(), &projmodel.Member{
 		ProjectID: w.ID,
 		UserID:    u.ID,
@@ -639,6 +651,10 @@ func (h *Handler) UpdateMember(c fiber.Ctx) error {
 
 	if m == nil {
 		return response.NotFound(c, "member not found")
+	}
+
+	if resp, refused := refuseStrongerMember(c, acc, m); refused {
+		return resp
 	}
 
 	// The role is checked against what the caller holds before anything
@@ -728,6 +744,12 @@ func (h *Handler) RemoveMember(c fiber.Ctx) error {
 	// and the last-owner guard still refuses the final one.
 	if m.Owner && !self && !acc.owner {
 		return response.Forbidden(c, "only a project owner may remove another owner")
+	}
+
+	if !self {
+		if resp, refused := refuseStrongerMember(c, acc, m); refused {
+			return resp
+		}
 	}
 
 	removed, err := h.Runtime.Store.Project.RemoveMember(c.Context(), w.ID, userID)

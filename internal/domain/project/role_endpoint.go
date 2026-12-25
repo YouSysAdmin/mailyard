@@ -142,6 +142,10 @@ func (h *Handler) UpdateRole(c fiber.Ctx) error {
 		return response.NotFound(c, "role not found")
 	}
 
+	if resp, refused := refuseStronger(c, access, "the role "+role.Name, perm.FromStrings(role.Permissions)); refused {
+		return resp
+	}
+
 	in, resp, ok := validation.Bind[roleUpdateInput](c)
 	if !ok {
 		return resp
@@ -243,6 +247,22 @@ func (h *Handler) SetDefaultRole(c fiber.Ctx) error {
 		return resp
 	}
 
+	// Naming another default takes the present one from everybody who has
+	// no role of their own.
+	if w.DefaultRoleID != "" && w.DefaultRoleID != in.RoleID {
+		current, rerr := h.Runtime.Store.Project.GetRole(c.Context(), w.ID, w.DefaultRoleID)
+		if rerr != nil {
+			return response.Internal(c, rerr)
+		}
+
+		if current != nil {
+			if refusal, refused := refuseStronger(c, access, "the default role "+current.Name,
+				perm.FromStrings(current.Permissions)); refused {
+				return refusal
+			}
+		}
+	}
+
 	// The third way a role reaches somebody, and it reaches every member
 	// who has none of their own at once - so it takes the same rule as
 	// the other two. See refuseDelegating.
@@ -309,6 +329,27 @@ func refuseDelegating(c fiber.Ctx, caller access, role *projmodel.Role) (error, 
 	return response.Forbidden(c,
 		"the role "+role.Name+" grants permissions you do not hold yourself: "+
 			strings.Join(short, ", ")+" - ask a project owner"), true
+}
+
+// refuseStronger turns down a change to a role or a member that holds
+// more than the caller, which refuseDelegating does not see: it judges
+// what is being given, and this what is being changed. what names the
+// thing in the refusal. True means a response was written.
+func refuseStronger(c fiber.Ctx, caller access, what string, holds perm.Set) (error, bool) {
+	short := caller.perms.Beyond(holds)
+	if len(short) == 0 {
+		return nil, false
+	}
+
+	return response.Forbidden(c,
+		what+" holds permissions you do not hold yourself: "+
+			strings.Join(short, ", ")+" - ask a project owner"), true
+}
+
+// refuseStrongerMember is refuseStronger for a member, whose permissions
+// come from their role, the project's default or ownership.
+func refuseStrongerMember(c fiber.Ctx, caller access, m *projmodel.Member) (error, bool) {
+	return refuseStronger(c, caller, "this member", perm.ForMember(m.Owner, m.RolePermissions, m.HasRole))
 }
 
 // refuseAssigning checks the role a member will carry after an

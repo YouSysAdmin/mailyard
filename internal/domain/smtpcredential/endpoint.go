@@ -53,22 +53,8 @@ func (h *Handler) Create(c fiber.Ctx) error {
 		return resp
 	}
 
-	// You cannot MINT what you do not hold. The route is gated on
-	// apikeys:write and what it hands back SENDS, so sending needs its
-	// own permission.
-	if !in.Sandbox && !rc.Permissions.Has(perm.ResourceEmails, perm.ActionWrite) {
-		return response.Forbidden(c,
-			"a credential that sends real mail needs "+
-				string(perm.Of(perm.ResourceEmails, perm.ActionWrite))+
-				" - mint a sandbox credential instead, or ask a project owner")
-	}
-
-	// A sandbox credential writes into the sandbox, so it needs that.
-	if in.Sandbox && !rc.Permissions.Has(perm.ResourceSandbox, perm.ActionWrite) {
-		return response.Forbidden(c,
-			"a sandbox credential needs "+
-				string(perm.Of(perm.ResourceSandbox, perm.ActionWrite))+
-				" - ask a project owner")
+	if resp, refused := refuseBeyond(c, rc.Permissions, in.Sandbox); refused {
+		return resp
 	}
 
 	// GetByUsername returns a single row and the column is UNIQUE, so
@@ -144,6 +130,28 @@ func (h *Handler) Create(c fiber.Ctx) error {
 	})
 }
 
+// refuseBeyond turns down minting or changing a credential that does what
+// the caller may not. The route is gated on apikeys:write and the
+// credential SENDS, so sending needs its own permission, and a sandbox
+// one writes into the sandbox. True means a response was written.
+func refuseBeyond(c fiber.Ctx, held perm.Set, sandbox bool) (error, bool) {
+	if !sandbox && !held.Has(perm.ResourceEmails, perm.ActionWrite) {
+		return response.Forbidden(c,
+			"a credential that sends real mail needs "+
+				string(perm.Of(perm.ResourceEmails, perm.ActionWrite))+
+				" - use a sandbox credential instead, or ask a project owner"), true
+	}
+
+	if sandbox && !held.Has(perm.ResourceSandbox, perm.ActionWrite) {
+		return response.Forbidden(c,
+			"a sandbox credential needs "+
+				string(perm.Of(perm.ResourceSandbox, perm.ActionWrite))+
+				" - ask a project owner"), true
+	}
+
+	return nil, false
+}
+
 // Get serves GET /api/v1/smtp-credentials/:id. The username and never
 // the password, like the list.
 func (h *Handler) Get(c fiber.Ctx) error {
@@ -177,6 +185,10 @@ func (h *Handler) Update(c fiber.Ctx) error {
 
 	if cred == nil {
 		return response.NotFound(c, "smtp credential not found")
+	}
+
+	if resp, refused := refuseBeyond(c, rc.Permissions, cred.Sandbox); refused {
+		return resp
 	}
 
 	if in.Name != "" {

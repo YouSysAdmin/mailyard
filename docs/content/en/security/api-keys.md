@@ -345,6 +345,8 @@ a key was.
 
 - **Hashed storage** - only `hex(sha256(token))` is kept, compared in constant time
 - **Permissions** - a key grants only the resources it names, from the same catalogue that governs people
+- **Bounded by the caller** - you can neither create nor edit a key holding a permission you lack. Revoking and deleting
+  work on any key, so a leaked one can always be switched off
 - **Expiry** - optional `expires_at` to enforce rotation
 - **IP allowlist** - restrict a key to specific IPs or CIDR ranges
 - **Last used tracking** - recorded (throttled) so unused keys are identifiable

@@ -183,6 +183,9 @@ Unlike API keys, an SMTP credential has no expiry and no permission list - it is
 support an IP allowlist (`allowed_ips`), same as [API keys](api-keys.md#security-features): an empty list permits any
 IP.
 
+Creating or editing one needs `emails:write` on top of `apikeys:write`, or `sandbox:write` for a sandbox credential.
+Revoking needs `apikeys:write` alone.
+
 ### Listing Credentials
 
 ```

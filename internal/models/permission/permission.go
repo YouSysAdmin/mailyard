@@ -286,6 +286,25 @@ func (s Set) Missing(want []string) []string {
 	return out
 }
 
+// Beyond returns what other holds and this set does not, the wildcard
+// included, which Missing passes over.
+//
+// It is the second half of the rule Missing states: what is stronger
+// than the caller is not theirs to change either. Whoever trusted a
+// member with members:write or apikeys:write did not hand them the
+// people and the keys that hold more.
+func (s Set) Beyond(other Set) []string {
+	if _, ok := s[All]; ok {
+		return nil
+	}
+
+	if _, ok := other[All]; ok {
+		return []string{All}
+	}
+
+	return s.Missing(other.List())
+}
+
 // Touches reports whether the set allows anything on r.
 //
 // Used by the route-group gate as an early refusal: a caller with no

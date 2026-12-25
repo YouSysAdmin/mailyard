@@ -167,6 +167,10 @@ func (h *Handler) Get(c fiber.Ctx) error {
 // Update serves PATCH /api/v1/api-keys/:id: the name, the address
 // list or the expiry. What a key may do is not editable - a key
 // holding different permissions is a different key, minted with them.
+//
+// A key that holds more than the caller is refused: lifting its address
+// list or its expiry widens what the caller could not have minted.
+// Revoke and Delete take any key, since they only take away.
 func (h *Handler) Update(c fiber.Ctx) error {
 	rc := domain.GetRequestContext(c)
 	in, resp, ok := validation.Bind[updateInput](c)
@@ -181,6 +185,12 @@ func (h *Handler) Update(c fiber.Ctx) error {
 
 	if k == nil {
 		return response.NotFound(c, "api key not found")
+	}
+
+	if short := rc.Permissions.Beyond(perm.ForKey(k.Permissions, k.Sandbox)); len(short) > 0 {
+		return response.Forbidden(c,
+			"this key holds permissions you do not hold yourself: "+
+				strings.Join(short, ", ")+" - ask a project owner")
 	}
 
 	if in.Name != "" {
