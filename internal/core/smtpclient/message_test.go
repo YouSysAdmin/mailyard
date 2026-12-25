@@ -163,3 +163,21 @@ func build(t *testing.T, m *Message) string {
 
 	return string(raw)
 }
+
+// A CR on its own is a line end to some receivers, and the DATA writer
+// stuffs a dot only after an LF. No body leaves with one.
+func TestBuildLeavesNoBareLineEnd(t *testing.T) {
+	const smuggled = "before\r.\rMAIL FROM:<x@y.test>\r.\r\nlf\nend\r"
+	for name, m := range map[string]*Message{
+		"text":      {Text: smuggled},
+		"html":      {HTML: smuggled},
+		"both":      {Text: smuggled, HTML: smuggled},
+		"non-ascii": {Text: smuggled + "\u00e9"},
+	} {
+		m.From, m.To, m.Subject = "a@example.com", []string{"b@example.com"}, "s"
+		rest := strings.ReplaceAll(build(t, m), "\r\n", "")
+		if strings.ContainsAny(rest, "\r\n") {
+			t.Errorf("%s: a bare CR or LF in %q", name, rest)
+		}
+	}
+}

@@ -366,9 +366,10 @@ func (m *Message) writeAutocrypt(b *strings.Builder) {
 	b.WriteString(" " + key + "\r\n")
 }
 
-// canonicalCRLF turns every bare LF into CRLF and leaves CRLF alone.
+// canonicalCRLF turns every bare LF and every bare CR into CRLF and
+// leaves CRLF alone.
 func canonicalCRLF(s string) string {
-	if !strings.Contains(s, "\n") {
+	if !strings.ContainsAny(s, "\r\n") {
 		return s
 	}
 
@@ -380,6 +381,9 @@ func canonicalCRLF(s string) string {
 		}
 
 		out.WriteByte(s[i])
+		if s[i] == '\r' && (i+1 == len(s) || s[i+1] != '\n') {
+			out.WriteByte('\n')
+		}
 	}
 
 	return out.String()
@@ -463,11 +467,16 @@ func (m *Message) writeBody(b *strings.Builder, qp bool) {
 // part defaults to 7bit, so raw UTF-8 would be a lie the next hop is
 // free to mangle. qp forces the encoding for an ASCII body too, which
 // a signed entity needs.
+//
+// A raw body is given CRLF line ends. The DATA writer stuffs a dot only
+// after an LF, so a bare CR would leave as written, and a next hop that
+// takes one for a line end reads the message ending early and the rest
+// of the body as commands. The quoted-printable writer does the same.
 func writeTextPart(b *strings.Builder, mediaType, body string, qp bool) {
 	fmt.Fprintf(b, "Content-Type: %s; charset=\"UTF-8\"\r\n", mediaType)
 	if !qp && isASCII(body) {
 		b.WriteString("\r\n")
-		b.WriteString(body)
+		b.WriteString(canonicalCRLF(body))
 
 		return
 	}

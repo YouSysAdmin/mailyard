@@ -349,7 +349,9 @@ onMounted(fetchServer)
               label="Password"
               field="password"
               :hint="
-                addressChanged ? 'The host or port changed, so enter the password again.' : undefined
+                addressChanged
+                  ? 'The host or port changed, so enter the password again.'
+                  : undefined
               "
             >
               <input

@@ -20,7 +20,10 @@
 // message and fetches nothing, and emails embed logos that way
 // constantly. cid: does not resolve here at all.
 
-const local = (value: string) => /^\s*(data:|cid:)/i.test(value)
+// Whitespace here is what the standards call whitespace, never \s, which
+// takes a no-break space too. A URL also drops control characters in
+// front of it.
+const local = (value: string) => /^[\0-\x20]*(data:|cid:)/i.test(value)
 
 // Attributes a browser fetches on sight, on any element. srcdoc is a
 // document of its own, with images of its own.
@@ -58,7 +61,8 @@ function srcsetIsLocal(value: string): boolean {
     .every((token) => local(token) || /^([\d.]+[wxh])?,?$/i.test(token))
 }
 
-const escapeAt = /\\(?:([0-9a-f]{1,6})(?:\r\n|\s)?|(\r\n|[\s\S]))/giy
+const escapeAt = /\\(?:([0-9a-f]{1,6})(?:\r\n|[ \t\n\r\f])?|(\r\n|[\s\S]))/giy
+const escapes = new RegExp(escapeAt.source, 'gi')
 const newline = /[\n\r\f]/
 
 // Reads one CSS escape, giving the character and where it ends.
@@ -98,7 +102,7 @@ function cssString(css: string, at: number): [string, number] {
 // Reads what stands between `url(` and its closing parenthesis.
 function cssURL(css: string, at: number): [string, number] {
   let i = at
-  while (/\s/.test(css[i] ?? '')) i++
+  while (/[ \t\n\r\f]/.test(css[i] ?? '')) i++
 
   let value = ''
   if (css[i] === '"' || css[i] === "'") {
@@ -123,19 +127,53 @@ function cssURL(css: string, at: number): [string, number] {
 // custom property either one reads - so it is judged by its shape. A
 // relative one stays on our own origin.
 const remoteString = (value: string) =>
-  /^\s*(https?:|ftp:|[\\/]{2})/i.test(value.replace(/[\t\n\r]/g, ''))
+  /^[\0-\x20]*(https?:|ftp:|[\\/]{2})/i.test(value.replace(/[\t\n\r]/g, ''))
 
-// Rewrites a stylesheet or a style attribute, returning it unchanged when
-// nothing in it is remote. A tokenizer rather than a pattern, because
-// `u\72l(` is url( and a quote or a parenthesis may stand inside a string.
+// Whether anything in the text could still fetch, wherever it stands.
+// It knows no context, so it cannot lose its place as a tokenizer can:
+// every url( and every quote is looked at, inside a string or not, with
+// the escapes read. The names of the XML namespaces, which an embedded
+// SVG carries, are no address anybody fetches.
+function mayFetch(css: string): boolean {
+  const text = css
+    .replace(escapes, (whole) => cssEscape(whole, 0)[0])
+    .replace(/[\t\n\r\f]/g, '')
+    .replace(/(["'])http:\/\/www\.w3\.org\/(2000\/svg|1999\/xlink|1999\/xhtml)\1/g, '')
+
+  return (
+    /(url|src)\([\0-\x20]*(?!["'\0-\x20]|data:|cid:|#|\)|$)/i.test(text) ||
+    /(url|src)\([\0-\x20]*["'][\0-\x20]*(?!["'\0-\x20]|data:|cid:|#|$)/i.test(text) ||
+    /["'][\0-\x20]*(https?:|ftp:|[\\/]{2})/i.test(text)
+  )
+}
+
+// A stylesheet or a style attribute with nothing remote in it, unchanged
+// when it had nothing. What this reads differently from the browser is
+// caught by mayFetch on the result, and then none of it is kept.
 function withoutRemoteCSS(css: string): string {
+  const clean = rewriteCSS(css)
+
+  // The comments go before the second look, since a link in one is
+  // common and fetches nothing. They go from the result as well, or this
+  // would be trusting its own idea of where a comment is.
+  if (!mayFetch(clean)) return clean
+
+  const bare = rewriteCSS(css, true)
+
+  return mayFetch(bare) ? '' : bare
+}
+
+// Takes the remote references out, and the comments when asked. A
+// tokenizer rather than a pattern, because `u\72l(` is url( and a quote or
+// a parenthesis may stand inside a string.
+function rewriteCSS(css: string, dropComments = false): string {
   let out = ''
   let i = 0
   while (i < css.length) {
     if (css.startsWith('/*', i)) {
       const end = css.indexOf('*/', i + 2)
       const stop = end < 0 ? css.length : end + 2
-      out += css.slice(i, stop)
+      out += dropComments ? ' ' : css.slice(i, stop)
       i = stop
       continue
     }
@@ -199,7 +237,9 @@ function strip(root: Document | DocumentFragment): boolean {
     if (el instanceof HTMLTemplateElement && strip(el.content)) blocked = true
 
     if (tag === 'style') {
-      const css = el.textContent ?? ''
+      // The sheet is made of the direct text alone. An svg style can hold
+      // elements, and their text is no part of it.
+      const css = Array.from(el.childNodes, (n) => (n instanceof Text ? n.data : '')).join('')
       const clean = withoutRemoteCSS(css)
       if (clean !== css) {
         el.textContent = clean

@@ -132,6 +132,10 @@ a value you interpolated. A value is capped at 4096 characters, room enough for 
 twice in one set, in two spellings such as `X-Tag` and `x-tag`, is refused too. A long value is folded onto
 continuation lines and a non-ASCII one is written as RFC 2047 encoded words, so what leaves is a valid RFC 5322
 header.
+
+A header a mail provider takes as an instruction, such as `X-SMTPAPI`, `X-SES-CONFIGURATION-SET`, `X-Mailgun-*` or
+`X-PM-*`, reaches a server your project owns. It is left out when the message goes through the platform's
+[shared servers](/docs/admin/shared-servers), whose provider account belongs to the operator.
 {{< /callout >}}
 
 ### Three layers of headers

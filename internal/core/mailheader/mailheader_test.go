@@ -148,3 +148,26 @@ func TestValidateRefusesANameGivenTwice(t *testing.T) {
 		t.Errorf("two different names refused: %v", err)
 	}
 }
+
+// What a provider obeys is left out in any spelling, and a name that
+// only looks like one is not.
+func TestWithoutProviderControls(t *testing.T) {
+	in := map[string]string{
+		"X-SMTPAPI": "{}", "x-ses-configuration-set": "a", "X-Mailgun-Recipient-Variables": "{}",
+		"X-MC-Subaccount": "a", "X-PM-Message-Stream": "a", "X-MSYS-API": "{}",
+		"X-Ticket": "1", "X-Message": "2", "References": "<a@b>",
+	}
+	size := len(in)
+	want := map[string]string{"X-Ticket": "1", "X-Message": "2", "References": "<a@b>"}
+	if got := WithoutProviderControls(in); !maps.Equal(got, want) {
+		t.Errorf("WithoutProviderControls = %v, want %v", got, want)
+	}
+
+	if len(in) != size {
+		t.Error("the input was changed")
+	}
+
+	if WithoutProviderControls(nil) != nil {
+		t.Error("no headers became some")
+	}
+}

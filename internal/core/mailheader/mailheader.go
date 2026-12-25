@@ -63,6 +63,34 @@ var reserved = map[string]struct{}{
 	"return-receipt-to": {}, "errors-to": {},
 }
 
+// providerPrefixes start the names a mail provider reads as an
+// instruction to itself rather than passing on: more recipients
+// (SendGrid's X-SMTPAPI), another event destination
+// (X-SES-CONFIGURATION-SET), a schedule, a subaccount. SendGrid, Amazon
+// SES, Mailgun, Mandrill, Mailjet, Postmark, SparkPost, Brevo and
+// Mailtrap, in that order.
+var providerPrefixes = []string{
+	"x-smtpapi", "x-sg-", "x-ses-", "x-mailgun-", "x-mc-", "x-mj-", "x-mailjet-", "x-pm-", "x-msys-",
+	"x-sib-", "x-mailin-", "x-mt-",
+}
+
+// WithoutProviderControls is headers less the ones a mail provider
+// obeys. For a server whose account is not the sender's: a project may
+// instruct its own provider, and not the operator's. The input is not
+// mutated.
+func WithoutProviderControls(headers map[string]string) map[string]string {
+	obeyed := func(name, _ string) bool {
+		lower := strings.ToLower(name)
+
+		return slices.ContainsFunc(providerPrefixes, func(p string) bool { return strings.HasPrefix(lower, p) })
+	}
+
+	out := maps.Clone(headers)
+	maps.DeleteFunc(out, obeyed)
+
+	return out
+}
+
 // Reserved reports whether name belongs to the builder, either by
 // being in the fixed set or by sitting under ControlPrefix, MIMEPrefix
 // or ResentPrefix. Case insensitive.

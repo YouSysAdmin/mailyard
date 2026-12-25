@@ -334,3 +334,23 @@ func TestASecondSubjectDoesNotEnterALinkedAccount(t *testing.T) {
 		t.Fatalf("the new subject after an unlink: %v, %v", got, err)
 	}
 }
+
+// An address that becomes another one when it is lowercased opens
+// nothing, links nothing and creates nothing.
+func TestAnAddressIsNotFoldedIntoAnotherOne(t *testing.T) {
+	f := newLinkFixture(t)
+	u := seedLocal(t, f.rt, "kim@corp.example", "the-first-password")
+	for _, email := range []string{"k\u0130m@corp.example", "\u212Aim@corp.example", "nobody@\u212Aorp.example"} {
+		if got, err := f.sso("sub-"+email, email); err == nil {
+			t.Errorf("%q signed in to %s (%s)", email, got.ID, got.Email)
+		}
+	}
+
+	if got := f.subjects(u.ID); len(got) != 0 {
+		t.Errorf("identities %v were bound", got)
+	}
+
+	if got, err := f.sso("sub-kim", "KIM@Corp.example"); err != nil || got.ID != u.ID {
+		t.Errorf("the same address in capitals: %v, %v", got, err)
+	}
+}

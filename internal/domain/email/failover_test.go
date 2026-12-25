@@ -38,6 +38,7 @@ type scriptedSend struct {
 	providers []string
 	ambient   []bool
 	deadlines []time.Duration
+	headers   []map[string]string
 }
 
 func (s *scriptedSend) fn(_ context.Context, spec transport.Spec, msg *smtpclient.Message) error {
@@ -52,6 +53,7 @@ func (s *scriptedSend) fn(_ context.Context, spec transport.Spec, msg *smtpclien
 	s.providers = append(s.providers, spec.Provider)
 	s.ambient = append(s.ambient, spec.AmbientCredentials)
 	s.deadlines = append(s.deadlines, spec.ConversationTimeout)
+	s.headers = append(s.headers, msg.Headers)
 
 	return s.byHost[spec.Host]
 }
@@ -359,5 +361,29 @@ func TestASharedPoolFailureNamesNoServer(t *testing.T) {
 
 	if out, _ := process(t, "proj-a", dial); !errors.Is(out.Err, dial) {
 		t.Errorf("the project's own server: %q, want the detail", out.Err)
+	}
+}
+
+// A project instructs its own provider and never the operator's, decided
+// for each server the walk reaches.
+func TestProviderHeadersStayOutOfTheSharedPool(t *testing.T) {
+	script := &scriptedSend{byHost: map[string]error{"pool": transient()}}
+	p := failoverProcessor(t, []*ssmodel.Server{
+		srv("pool", func(s *ssmodel.Server) { s.Host, s.ProjectID = "pool", "" }),
+		srv("own", func(s *ssmodel.Server) { s.Host, s.ProjectID = "own", "proj-a" }),
+	}, script)
+	e := delivery()
+	e.Headers = map[string]string{"X-SMTPAPI": "{}", "X-Ticket": "1"}
+
+	if out := p.Process(t.Context(), e); out.Kind != queue.KindDone || len(script.headers) != 2 {
+		t.Fatalf("outcome %v after %d sends", out.Kind, len(script.headers))
+	}
+
+	if pool := script.headers[0]; pool["X-SMTPAPI"] != "" || pool["X-Ticket"] != "1" {
+		t.Errorf("the pool was handed %v", pool)
+	}
+
+	if own := script.headers[1]; own["X-SMTPAPI"] != "{}" {
+		t.Errorf("the project's server was handed %v", own)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/yousysadmin/mailyard/internal/core/attachcache"
 	"github.com/yousysadmin/mailyard/internal/core/blob"
 	"github.com/yousysadmin/mailyard/internal/core/dkim"
+	"github.com/yousysadmin/mailyard/internal/core/mailheader"
 	"github.com/yousysadmin/mailyard/internal/core/notify"
 	"github.com/yousysadmin/mailyard/internal/core/queue"
 	"github.com/yousysadmin/mailyard/internal/core/render"
@@ -310,6 +311,7 @@ func (p *Processor) Process(ctx context.Context, e *emailmodel.Email) queue.Outc
 	// refusal from each, take that long to conclude, and run
 	// recordRejection once per server, writing a pile of bounce rows
 	// for what is one bounce.
+	headers := msg.Headers
 	var sendErr error
 	var last *ssmodel.Server
 	var bounce projectBounce
@@ -326,6 +328,14 @@ func (p *Processor) Process(ctx context.Context, e *emailmodel.Email) queue.Outc
 		msg.Sign = nil
 		if signer != nil && !srv.SkipsDKIM() {
 			msg.Sign = signer.Sign
+		}
+
+		// The shared pool is the operator's account at its provider, so a
+		// project's headers may not instruct it. On its own server they
+		// are the project's to use.
+		msg.Headers = headers
+		if srv.ProjectID == "" {
+			msg.Headers = mailheader.WithoutProviderControls(headers)
 		}
 
 		// And so is the return path, for the same shape of reason: the

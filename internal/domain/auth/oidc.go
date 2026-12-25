@@ -389,8 +389,6 @@ func inviteToken(raw string) string {
 // holds it -> create, when the provider allows it.
 func (h *Handler) findOrCreateOAuthUser(c fiber.Ctx, prov *opmodel.Provider, claims *coreoidc.Claims) (*usermodel.User, error) {
 	ctx := c.Context()
-	email := strings.ToLower(strings.TrimSpace(claims.Email))
-
 	ident, err := h.Runtime.Store.OAuthIdentity.GetBySubject(ctx, prov.ID, claims.Subject)
 	if err != nil {
 		return nil, err
@@ -419,6 +417,11 @@ func (h *Handler) findOrCreateOAuthUser(c fiber.Ctx, prov *opmodel.Provider, cla
 		}
 		// The identity outlived its user. Fall through and re-resolve
 		// by email rather than failing the sign-in.
+	}
+
+	email, ok := coreoidc.FoldEmail(claims.Email)
+	if !ok {
+		return nil, fmt.Errorf("the address does not keep its letters in lower case, provider %s", prov.Slug)
 	}
 
 	if email != "" {

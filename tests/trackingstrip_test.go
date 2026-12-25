@@ -37,6 +37,7 @@ func TestThePreviewComponentHoldsBackTheSendersImages(t *testing.T) {
 		{"data-blocked-", "nothing renames an attribute a browser fetches"},
 		{"'src',", "an img src would load and tell the sender the message was opened"},
 		{"'srcset',", "srcset is preferred over src, so blocking src alone blocks nothing"},
+		{"return mayFetch(bare) ? '' : bare", "CSS the filter reads differently from the browser is kept"},
 		{"withoutRemoteCSS(css)", "a CSS background image fetches exactly as an img does"},
 	} {
 		if !strings.Contains(vue, what.needle) {

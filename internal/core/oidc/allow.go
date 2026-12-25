@@ -7,7 +7,24 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 )
+
+// FoldEmail is the claimed address as the accounts and the allowlists
+// spell it, in lower case. ok is false when lowercasing makes it another
+// address: U+0130 becomes an ASCII i and U+212A an ASCII k, so a mailbox
+// somebody really owns at the provider would fold into one they do not.
+// Such an address may not be matched against anything here.
+func FoldEmail(claimed string) (email string, ok bool) {
+	claimed = strings.TrimSpace(claimed)
+	for _, r := range claimed {
+		if low := unicode.ToLower(r); low != r && unicode.ToUpper(low) != r {
+			return "", false
+		}
+	}
+
+	return strings.ToLower(claimed), true
+}
 
 // Admit checks the allowlist surface against the ID-token claims.
 // Returns nil when the user is admitted, or a deny error suitable
@@ -24,7 +41,10 @@ import (
 // All-empty allowlists pass automatically - the IdP is the gate.
 func (p *Provider) Admit(c *Claims) error {
 	cfg := p.cfg
-	email := strings.ToLower(strings.TrimSpace(c.Email))
+	email, ok := FoldEmail(c.Email)
+	if !ok && len(cfg.AllowedEmails)+len(cfg.AllowedDomains) > 0 {
+		return fmt.Errorf("email %q does not keep its letters in lower case", c.Email)
+	}
 
 	if cfg.RequireEmailVerified && !c.EmailVerified {
 		return errors.New("email_verified=false on id_token")
